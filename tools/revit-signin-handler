@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# revit-signin-handler — hand Autodesk sign-in callbacks (adskidmgr:// links opened
+# by the web browser) to the Autodesk Identity Manager inside the Revit prefix.
+set -euo pipefail
+
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/revit-linux/config"
+# shellcheck source=/dev/null
+if [ -f "$CONFIG" ]; then . "$CONFIG"; fi
+REVIT_PREFIX="${REVIT_PREFIX:-$HOME/.wine-revit}"
+REVIT_WINE="${REVIT_WINE:-$HOME/.local/share/wine-revit/bin/wine}"
+
+IDM="$REVIT_PREFIX/drive_c/Program Files/Autodesk/AdskIdentityManager/Current/AdskIdentityManager.exe"
+[ -f "$IDM" ] || { echo "error: Autodesk Identity Manager not found in $REVIT_PREFIX" >&2; exit 1; }
+
+export WINEPREFIX="$REVIT_PREFIX" WINEDEBUG=-all
+exec "$REVIT_WINE" "C:\\Program Files\\Autodesk\\AdskIdentityManager\\Current\\AdskIdentityManager.exe" "$1"

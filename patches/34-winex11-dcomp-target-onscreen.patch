@@ -1,0 +1,30 @@
+From: Jabern <Jabern@users.noreply.github.com>
+Subject: winex11: Keep DirectComposition child targets on screen even when layered.
+
+Patch 04 renders every WS_EX_LAYERED window offscreen. WebView2's
+Intermediate D3D Window is a layered child that is also a DirectComposition
+target, so its content was never shown: Revit's Project Browser and Home
+stayed white while the page was fully rendered. Check the DirectComposition
+target property before the layered rule.
+---
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -323,13 +323,13 @@
+     static const WCHAR dcomp_target_propW[] =
+         {'_','_','w','i','n','e','_','d','c','o','m','p','_','t','a','r','g','e','t',0};
+ 
++    /* DirectComposition targets (WebView2's layered intermediate window) present
++     * their own content to their X window; offscreen they are never shown. */
++    if (NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow() &&
++        NtUserGetProp( hwnd, dcomp_target_propW )) return FALSE;
+     if (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) return TRUE;
+     if (!raw && NtUserGetDpiForWindow( hwnd ) != NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI )) return TRUE; /* needs DPI scaling */
+-    if (NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow())
+-    {
+-        if (NtUserGetProp( hwnd, dcomp_target_propW )) return FALSE;
+-        return TRUE; /* child window, needs compositing */
+-    }
++    if (NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow()) return TRUE; /* child window, needs compositing */
+     if (NtUserGetWindowRelative( hwnd, GW_CHILD )) return needs_client_window_clipping( hwnd ); /* window has children, needs compositing */
+     return FALSE;
+ }

@@ -1,0 +1,101 @@
+diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
+index b7bb8112476..cc3333e389f 100644
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -76,7 +76,28 @@ static struct cursoricon_object *get_icon_ptr( HICON handle )
+ 
+ BOOL process_wine_setcursor( HWND hwnd, HWND window, HCURSOR handle )
+ {
++    DWORD pid, tid;
++
+     TRACE( "hwnd %p, window %p, hcursor %p\n", hwnd, window, handle );
++    if (!hwnd) /* forwarded asynchronously; a newer cursor may have superseded it */
++    {
++        struct object_lock lock = OBJECT_LOCK_INIT;
++        const input_shm_t *input_shm;
++        NTSTATUS status;
++        BOOL current = FALSE;
++
++        if (!(tid = get_window_thread( window, NULL ))) return FALSE;
++        while ((status = get_shared_input( tid, &lock, &input_shm )) == STATUS_PENDING)
++            current = input_shm->cursor_count >= 0
++                    && wine_server_ptr_handle( input_shm->cursor ) == handle;
++        if (status || !current) return FALSE;
++    }
++    /* The native window and its cursor can belong to different processes
++     * when an embedded child shares its parent's input queue. Cursor pixel
++     * data is process-local, so let its owner update the native window. */
++    if (handle && (tid = get_user_handle_thread_id( handle, NTUSER_OBJ_ICON, &pid ))
++            && pid != GetCurrentProcessId())
++        return notify_cursor_thread( tid, window, handle );
+     user_driver->pSetCursor( window, handle );
+     return TRUE;
+ }
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 8c9a2aaef7c..6dd45a77087 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2221,8 +2221,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+         if (wparam & SET_CURSOR_FSCLIP) return clip_fullscreen_window( hwnd, FALSE );
+         return process_wine_clipcursor( hwnd, wparam, lparam );
+     case WM_WINE_SETCURSOR:
+-        FIXME( "Unexpected non-hardware WM_WINE_SETCURSOR message\n" );
+-        return FALSE;
++        return process_wine_setcursor( hwnd, (HWND)wparam, (HCURSOR)lparam );
+     case WM_WINE_IME_NOTIFY:
+     {
+         HWND ime_hwnd = get_default_ime_window( hwnd );
+@@ -3864,6 +3863,20 @@ static LRESULT send_inter_thread_callback( HWND hwnd, UINT msg, WPARAM wp, LPARA
+     return send_inter_thread_message( info, result );
+ }
+ 
++/* Forward a native cursor update without blocking the window's thread. */
++BOOL notify_cursor_thread( DWORD tid, HWND window, HCURSOR cursor )
++{
++    struct send_message_info info = {0};
++    LRESULT result;
++
++    info.type = MSG_NOTIFY;
++    info.dest_tid = tid;
++    info.msg = WM_WINE_SETCURSOR;
++    info.wparam = (WPARAM)window;
++    info.lparam = (LPARAM)cursor;
++    return send_inter_thread_message( &info, &result );
++}
++
+ /***********************************************************************
+  *           send_internal_message_timeout
+  *
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 26bab84b2e7..186432b5b69 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -224,6 +224,8 @@ extern struct vulkan_instance *vulkan_instance_create( const struct vulkan_insta
+ HANDLE alloc_user_handle( void *ptr, unsigned short type );
+ void *free_user_handle( HANDLE handle, unsigned short type );
+ void *get_user_handle_ptr( HANDLE handle, unsigned short type );
++DWORD get_user_handle_thread_id( HANDLE handle, unsigned short type, DWORD *pid );
++BOOL notify_cursor_thread( DWORD tid, HWND window, HCURSOR cursor );
+ void release_user_handle_ptr( void *ptr );
+ void *next_thread_user_object( UINT tid, HANDLE *handle, unsigned short type );
+ UINT win_set_flags( HWND hwnd, UINT set_mask, UINT clear_mask );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 8ddc40fb17f..a85aef9cbe3 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -139,6 +139,15 @@ static BOOL get_user_entry( HANDLE handle, unsigned short type, struct user_entr
+     return TRUE;
+ }
+ 
++DWORD get_user_handle_thread_id( HANDLE handle, unsigned short type, DWORD *pid )
++{
++    struct user_entry entry;
++
++    if (!get_user_entry( handle, type, &entry, &handle )) return 0;
++    if (pid) *pid = entry.pid;
++    return entry.tid;
++}
++
+ static BOOL get_user_entry_at( WORD index, unsigned short type, struct user_entry *entry, HANDLE *full )
+ {
+     const volatile struct user_entry *entries = shared_session->user_entries;

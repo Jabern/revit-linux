@@ -1,0 +1,35 @@
+From: Jabern <Jabern@users.noreply.github.com>
+Subject: ole32: Refuse RevokeDragDrop on another process's window.
+
+Revit calls RevokeDragDrop on WebView2's browser window, which belongs to the
+msedgewebview2 process. The OleDropTargetInterface property there holds a
+pointer that is only valid in that process, and releasing it crashed Revit
+(0xC0000005 in ModelBrowser.DragDropManager.RegisterDragDropHook) as soon as
+the Home page finished loading. RegisterDragDrop already refuses windows of
+other processes; return DRAGDROP_E_INVALIDHWND here as well.
+---
+--- a/dlls/ole32/ole2.c
++++ b/dlls/ole32/ole2.c
+@@ -630,6 +630,7 @@
+   HANDLE map;
+   IStream *stream;
+   IDropTarget *drop_target;
++  DWORD pid;
+   HRESULT hr;
+ 
+   TRACE("(%p)\n", hwnd);
+@@ -640,6 +641,14 @@
+     return DRAGDROP_E_INVALIDHWND;
+   }
+ 
++  /* The drop target property of another process's window holds a pointer that
++   * is only valid in that process; RegisterDragDrop refuses such windows too. */
++  if (GetWindowThreadProcessId(hwnd, &pid) && pid != GetCurrentProcessId())
++  {
++    WARN("revoking drop target of another process window %p\n", hwnd);
++    return DRAGDROP_E_INVALIDHWND;
++  }
++
+   /* no registration data */
+   if (!(map = get_droptarget_handle(hwnd)))
+     return DRAGDROP_E_NOTREGISTERED;

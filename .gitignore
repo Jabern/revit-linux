@@ -1,0 +1,12 @@
+build-wine/
+build-wine-*/
+wine-src/
+wine-src-*/
+
+__pycache__/
+*.pyc
+tools/webview-events.log
+tools/webview-watchd.lock
+tools/revit-bridge/obj/
+tools/revit-bridge/out/
+tools/revit-bridge/bin/

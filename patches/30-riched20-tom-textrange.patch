@@ -1,0 +1,372 @@
+diff --git a/dlls/riched20/editor.c b/dlls/riched20/editor.c
+index 72d25d3946d..d4cf4de06e4 100644
+--- a/dlls/riched20/editor.c
++++ b/dlls/riched20/editor.c
+@@ -3013,6 +3013,7 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
+   ed->pBuffer = ME_MakeText();
+   ed->nZoomNumerator = ed->nZoomDenominator = 0;
+   ed->nAvailWidth = 0; /* wrap to client area */
++  ed->default_tab_stop = 720; /* 36 points, 0.5 inch */
+   list_init( &ed->style_list );
+ 
+   hdc = ITextHost_TxGetDC( ed->texthost );
+diff --git a/dlls/riched20/editstr.h b/dlls/riched20/editstr.h
+index 1f766a36646..b6760d4544c 100644
+--- a/dlls/riched20/editstr.h
++++ b/dlls/riched20/editstr.h
+@@ -398,6 +398,7 @@ typedef struct tagME_TextEditor
+   int nTotalLength, nLastTotalLength;
+   int nTotalWidth, nLastTotalWidth;
+   int nAvailWidth; /* 0 = wrap to client area, else wrap width in twips */
++  int default_tab_stop; /* default tab stop in twips */
+   int nUDArrowX;
+   int total_rows;
+   int nEventMask;
+diff --git a/dlls/riched20/richole.c b/dlls/riched20/richole.c
+index 856f1582285..f4f3dd80ef6 100644
+--- a/dlls/riched20/richole.c
++++ b/dlls/riched20/richole.c
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include <stdarg.h>
++#include <ctype.h>
+ 
+ #define COBJMACROS
+ 
+@@ -883,28 +884,153 @@ static void textfont_cache_range_props(ITextFontImpl *font)
+     }
+ }
+ 
++static void textrange_word_bounds(ME_TextEditor *editor, LONG cp, LONG length, LONG *word_start, LONG *word_end)
++{
++    ME_Cursor cursor;
++    WCHAR *buf;
++    LONG start = cp, end = cp;
++
++    if (!(buf = malloc((length + 1) * sizeof(WCHAR))))
++    {
++        *word_start = start;
++        *word_end = end;
++        return;
++    }
++
++    cursor_from_char_ofs(editor, 0, &cursor);
++    ME_GetTextW(editor, buf, length + 1, &cursor, length, FALSE, FALSE);
++
++    while (end < length && !iswalnum(buf[end])) end++;
++    if (end < length)
++    {
++        while (end < length && iswalnum(buf[end])) end++;
++        while (start > 0 && iswalnum(buf[start - 1])) start--;
++    }
++
++    free(buf);
++    *word_start = start;
++    *word_end = end;
++}
++
++static LONG textrange_next_word_end(ME_TextEditor *editor, LONG cp, LONG length)
++{
++    LONG start, end;
++
++    textrange_word_bounds(editor, cp, length, &start, &end);
++    if (end > cp) return end;
++    return min(cp + 1, length);
++}
++
++static LONG textrange_prev_word_start(ME_TextEditor *editor, LONG cp, LONG length)
++{
++    ME_Cursor cursor;
++    WCHAR *buf;
++    LONG i = cp;
++
++    if (cp <= 0) return 0;
++    if (!(buf = malloc((length + 1) * sizeof(WCHAR)))) return cp - 1;
++
++    cursor_from_char_ofs(editor, 0, &cursor);
++    ME_GetTextW(editor, buf, length + 1, &cursor, length, FALSE, FALSE);
++
++    while (i > 0 && !iswalnum(buf[i - 1])) i--;
++    while (i > 0 && iswalnum(buf[i - 1])) i--;
++    free(buf);
++    return i;
++}
++
++static LONG textrange_next_paragraph_end(ME_TextEditor *editor, LONG cp, LONG length)
++{
++    ME_Cursor cursor;
++    ME_Paragraph *para, *next;
++
++    cursor_from_char_ofs(editor, min(cp, length - 1), &cursor);
++    para = cursor.para;
++    next = para_next(para);
++    if (next && cp >= next->nCharOfs)
++        para = next;
++    next = para_next(para);
++    return next ? next->nCharOfs : length;
++}
++
++static LONG textrange_prev_paragraph_start(ME_TextEditor *editor, LONG cp, LONG length)
++{
++    ME_Cursor cursor;
++    ME_Paragraph *para, *prev;
++
++    if (cp <= 0) return 0;
++    cursor_from_char_ofs(editor, min(cp, length - 1), &cursor);
++    para = cursor.para;
++    if (cp <= para->nCharOfs)
++    {
++        prev = para_prev(para);
++        return prev ? prev->nCharOfs : 0;
++    }
++    return para->nCharOfs;
++}
++
+ static HRESULT textrange_expand(ITextRange *range, LONG unit, LONG *delta)
+ {
+-    LONG expand_start, expand_end;
++    ITextRangeImpl *This = impl_from_ITextRange(range);
++    ME_TextEditor *editor = This->child.reole->editor;
++    LONG start, end, expand_start, expand_end, length;
++
++    ITextRange_GetStart(range, &start);
++    ITextRange_GetEnd(range, &end);
++    textrange_get_storylength(editor, &length);
+ 
+     switch (unit)
+     {
++    case tomCharacter:
++        expand_start = start;
++        if (start == end)
++            expand_end = min(start + 1, length);
++        else if (end - start == 1)
++            expand_end = min(end + 1, length); /* an exact character expands to the next one */
++        else
++            expand_end = start + 1;
++        break;
++
++    case tomWord:
++        textrange_word_bounds(editor, start, length, &expand_start, &expand_end);
++        if (start == expand_start && end == expand_end && expand_end < length)
++            textrange_word_bounds(editor, expand_end, length, &expand_start, &expand_end);
++        break;
++
++    case tomParagraph:
++    {
++        ME_Cursor cursor;
++        ME_Paragraph *para, *next;
++
++        cursor_from_char_ofs(editor, min(start, length - 1), &cursor);
++        para = cursor.para;
++        expand_start = para->nCharOfs;
++        next = para_next(para);
++        expand_end = next ? next->nCharOfs : length;
++
++        /* an exact paragraph expands to the next one */
++        if (start == expand_start && end == expand_end && next)
++        {
++            para = next;
++            expand_start = expand_end;
++            next = para_next(para);
++            expand_end = next ? next->nCharOfs : length;
++        }
++        break;
++    }
++
+     case tomStory:
+         expand_start = 0;
+-        ITextRange_GetStoryLength(range, &expand_end);
++        expand_end = length;
+         break;
++
+     default:
+         FIXME("unit %ld is not supported\n", unit);
+         return E_NOTIMPL;
+     }
+ 
+-    if (delta) {
+-        LONG start, end;
+-
+-        ITextRange_GetStart(range, &start);
+-        ITextRange_GetEnd(range, &end);
++    if (delta)
+         *delta = expand_end - expand_start - (end - start);
+-    }
+ 
+     ITextRange_SetStart(range, expand_start);
+     ITextRange_SetEnd(range, expand_end);
+@@ -2225,6 +2351,59 @@ static HRESULT textrange_move(ITextRange *range, ME_TextEditor *editor, LONG uni
+         if (delta) *delta = moved;
+         break;
+     }
++    case tomWord:
++    case tomParagraph:
++    {
++        LONG length, pos = 0, i;
++
++        textrange_get_storylength(editor, &length);
++        moved = 0;
++        if (count > 0)
++        {
++            pos = old_end;
++            for (i = 0; i < count; i++)
++            {
++                LONG next = (unit == tomParagraph) ? textrange_next_paragraph_end(editor, pos, length)
++                                                   : textrange_next_word_end(editor, pos, length);
++                if (next <= pos) break;
++                pos = next;
++                moved++;
++            }
++        }
++        else
++        {
++            pos = old_start;
++            for (i = 0; i < -count; i++)
++            {
++                LONG prev = (unit == tomParagraph) ? textrange_prev_paragraph_start(editor, pos, length)
++                                                   : textrange_prev_word_start(editor, pos, length);
++                if (prev >= pos) break;
++                pos = prev;
++                moved--;
++            }
++        }
++        new_start = new_end = pos;
++        if (delta) *delta = moved;
++        break;
++    }
++    case tomStory:
++    {
++        LONG length;
++
++        textrange_get_storylength(editor, &length);
++        if (count > 0)
++        {
++            new_start = new_end = length;
++            moved = 1;
++        }
++        else
++        {
++            new_start = new_end = 0;
++            moved = -1;
++        }
++        if (delta) *delta = moved;
++        break;
++    }
+     default:
+         FIXME("unit %ld is not supported\n", unit);
+         return E_NOTIMPL;
+@@ -2280,6 +2459,43 @@ static HRESULT textrange_movestart(ITextRange *range, ME_TextEditor *editor, LON
+             *delta = moved;
+         break;
+     }
++    case tomWord:
++    case tomParagraph:
++    {
++        LONG length, pos, i, moved_units = 0;
++
++        textrange_get_storylength(editor, &length);
++        pos = old_start;
++        if (count > 0)
++        {
++            for (i = 0; i < count; i++)
++            {
++                LONG next = (unit == tomParagraph) ? textrange_next_paragraph_end(editor, pos, length)
++                                                   : textrange_next_word_end(editor, pos, length);
++                if (next <= pos) break;
++                pos = next;
++                moved_units++;
++            }
++        }
++        else
++        {
++            for (i = 0; i < -count; i++)
++            {
++                LONG prev = (unit == tomParagraph) ? textrange_prev_paragraph_start(editor, pos, length)
++                                                   : textrange_prev_word_start(editor, pos, length);
++                if (prev >= pos) break;
++                pos = prev;
++                moved_units--;
++            }
++        }
++        new_start = pos;
++        new_end = old_end;
++        if (new_end < new_start)
++            new_end = new_start;
++        if (delta)
++            *delta = moved_units;
++        break;
++    }
+     default:
+         FIXME("unit %ld is not supported\n", unit);
+         return E_NOTIMPL;
+@@ -2354,6 +2570,43 @@ static HRESULT textrange_moveend(ITextRange *range, ME_TextEditor *editor, LONG
+                 *delta = 1;
+         }
+         break;
++    case tomWord:
++    case tomParagraph:
++    {
++        LONG length, pos, i, moved_units = 0;
++
++        textrange_get_storylength(editor, &length);
++        pos = old_end;
++        if (count > 0)
++        {
++            for (i = 0; i < count; i++)
++            {
++                LONG next = (unit == tomParagraph) ? textrange_next_paragraph_end(editor, pos, length)
++                                                   : textrange_next_word_end(editor, pos, length);
++                if (next <= pos) break;
++                pos = next;
++                moved_units++;
++            }
++        }
++        else
++        {
++            for (i = 0; i < -count; i++)
++            {
++                LONG prev = (unit == tomParagraph) ? textrange_prev_paragraph_start(editor, pos, length)
++                                                   : textrange_prev_word_start(editor, pos, length);
++                if (prev >= pos) break;
++                pos = prev;
++                moved_units--;
++            }
++        }
++        new_start = old_start;
++        new_end = pos;
++        if (new_end < new_start)
++            new_start = new_end;
++        if (delta)
++            *delta = moved_units;
++        break;
++    }
+     default:
+         FIXME("unit %ld is not supported\n", unit);
+         return E_NOTIMPL;
+@@ -4180,15 +4433,21 @@ static HRESULT WINAPI ITextDocument2Old_fnSetSaved(ITextDocument2Old *iface, LON
+ static HRESULT WINAPI ITextDocument2Old_fnGetDefaultTabStop(ITextDocument2Old *iface, float *pValue)
+ {
+     struct text_services *services = impl_from_ITextDocument2Old(iface);
+-    FIXME("stub %p\n", services);
+-    return E_NOTIMPL;
++
++    TRACE("%p, %p.\n", services, pValue);
++    if (!pValue) return E_POINTER;
++    *pValue = services->editor->default_tab_stop / 20.0f; /* twips -> points */
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI ITextDocument2Old_fnSetDefaultTabStop(ITextDocument2Old *iface, float Value)
+ {
+     struct text_services *services = impl_from_ITextDocument2Old(iface);
+-    FIXME("stub %p\n", services);
+-    return E_NOTIMPL;
++
++    TRACE("%p, %.2f.\n", services, Value);
++    if (Value < 0.0f) return E_INVALIDARG;
++    services->editor->default_tab_stop = (int)(Value * 20.0f + 0.5f); /* points -> twips */
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI ITextDocument2Old_fnNew(ITextDocument2Old *iface)

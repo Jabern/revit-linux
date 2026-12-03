@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# revit-2027 — launch Autodesk Revit under Wine.
+#
+#   revit-2027                   open Revit (Home)
+#   revit-2027 <file>...         open projects, families or templates (Linux paths are fine)
+#   revit-2027 --template        open the default multi-discipline metric template
+#   revit-2027 --stop            stop every process in the Revit prefix
+#   revit-2027 --logs            print the path of the newest Revit journal
+#   revit-2027 --winecfg         open winecfg for the Revit prefix
+#
+# Configuration: ~/.config/revit-linux/config (written by the installer);
+# REVIT_PREFIX, REVIT_WINE and REVIT_TEMPLATE in the environment take precedence.
+set -euo pipefail
+
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/revit-linux/config"
+ENV_PREFIX="${REVIT_PREFIX:-}" ENV_WINE="${REVIT_WINE:-}" ENV_TEMPLATE="${REVIT_TEMPLATE:-}"
+# shellcheck source=/dev/null
+if [ -f "$CONFIG" ]; then . "$CONFIG"; fi
+REVIT_PREFIX="${ENV_PREFIX:-${REVIT_PREFIX:-$HOME/.wine-revit}}"
+REVIT_WINE="${ENV_WINE:-${REVIT_WINE:-$HOME/.local/share/wine-revit/bin/wine}}"
+REVIT_RELEASE="${REVIT_RELEASE:-2027}"
+TEMPLATE="${ENV_TEMPLATE:-${REVIT_TEMPLATE:-C:\\ProgramData\\Autodesk\\RVT $REVIT_RELEASE\\Templates\\English\\Default-Multi-Discipline_Metric.rte}}"
+
+WINESERVER="$(dirname "$REVIT_WINE")/wineserver"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+WATCHD="$SCRIPT_DIR/revit-webview-watchd.py"
+REVIT_DIR="$REVIT_PREFIX/drive_c/Program Files/Autodesk/Revit $REVIT_RELEASE"
+JOURNALS="$REVIT_PREFIX/drive_c/users/$USER/AppData/Local/Autodesk/Revit/Autodesk Revit $REVIT_RELEASE/Journals"
+DXVK_CONF="${REVIT_DXVK_CONF:-C:\\Program Files\\Autodesk\\Revit $REVIT_RELEASE\\dxvk.conf}"
+
+export WINEPREFIX="$REVIT_PREFIX"
+export WINEDEBUG="${WINEDEBUG:--all}"
+
+case "${1:-}" in
+    -h|--help)
+        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+        exit 0 ;;
+    --logs)
+        ls -t "$JOURNALS"/journal.*.txt 2>/dev/null | head -1
+        exit 0 ;;
+esac
+
+[ -x "$REVIT_WINE" ] || { echo "error: Wine runtime not found at $REVIT_WINE" >&2; exit 1; }
+
+case "${1:-}" in
+    --stop)
+        pkill -f "revit-webview-watchd[.]py" 2>/dev/null || true
+        "$WINESERVER" -k 2>/dev/null || true
+        echo "Revit prefix stopped."
+        exit 0 ;;
+    --winecfg)
+        exec "$REVIT_WINE" winecfg ;;
+    --template)
+        shift
+        set -- "$TEMPLATE" "$@" ;;
+esac
+
+[ -f "$REVIT_DIR/Revit.exe" ] || { echo "error: Revit not found in $REVIT_DIR" >&2; exit 1; }
+
+# Linux paths and file:// URIs -> Windows paths Revit can open.
+args=()
+for arg in "$@"; do
+    arg="${arg#file://}"
+    if [ -e "$arg" ]; then
+        args+=("$("$REVIT_WINE" winepath.exe -w "$arg" 2>/dev/null)")
+    else
+        args+=("$arg")
+    fi
+done
+
+# A stale Revit from a crashed session (no visible window) would make the next
+# launch look like it did nothing. Only this prefix is affected.
+if pgrep -x "Revit.exe" >/dev/null 2>&1; then
+    if [ ${#args[@]} -gt 0 ]; then
+        echo "Revit is already running. Opening the document in that session..."
+        for doc in "${args[@]}"; do
+            WINEPREFIX="$REVIT_PREFIX" "$REVIT_WINE" start.exe /ProgIDOpen "Revit.Project" "$doc"
+        done
+        exit 0
+    fi
+    echo "Revit is already running."
+    exit 0
+fi
+
+# Remove the old licensing hook DLLs and stale licensing agents from a crash.
+rm -f "$REVIT_PREFIX/drive_c/Program Files (x86)/Common Files/Autodesk Shared/AdskLicensing/Current/AdskLicensingAgent/secur32.dll" 2>/dev/null || true
+rm -f "$REVIT_PREFIX/drive_c/Program Files (x86)/Common Files/Autodesk Shared/AdskLicensing/16.1.0.14849/AdskLicensingAgent/secur32.dll" 2>/dev/null || true
+pkill -9 -f "AdskLicensingAgent.exe" 2>/dev/null || true
+
+# Multi-monitor & fullscreen: a clipped cursor makes popups and dialogs
+# unclickable under Xwayland.
+export WINE_DISABLE_CLIP_CURSOR=1
+export __GL_ALLOW_FXAA_33=1
+export __GL_SHADER_DISK_CACHE=1
+export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
+
+# DXVK state cache on fast local storage, not the NTFS prefix.
+export DXVK_STATE_CACHE=1
+export DXVK_STATE_CACHE_PATH="${XDG_CACHE_HOME:-$HOME/.cache}/dxvk"
+mkdir -p "$DXVK_STATE_CACHE_PATH"
+
+# WebView2: Chromium cannot start its renderer processes inside its sandbox
+# under Wine. Keep the bundled runtime (103) that is registered in the prefix;
+# newer runtimes render but do not present.
+export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="${WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:---no-sandbox --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication,HeavyAdIntervention,RendererCodeIntegrity --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --disable-client-side-phishing-detection --disable-default-apps --disable-hang-monitor --disable-prompt-on-repost --disable-breakpad --disable-renderer-backgrounding --disable-background-timer-throttling --no-first-run --no-default-browser-check --no-pings --enable-gpu-rasterization --enable-zero-copy --disk-cache-size=33554432}"
+
+# The WebView2 cache is a SQLite-heavy directory; on NTFS it makes startup
+# slow. Keep it on local storage and expose it at the expected path.
+WEBVIEW2_NTFS_DIR="$REVIT_PREFIX/drive_c/users/$USER/AppData/Local/Autodesk/Revit/Autodesk Revit $REVIT_RELEASE/WebBrowserControl/EBWebView"
+WEBVIEW2_NVME_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/revit-webview2"
+if [ -d "$WEBVIEW2_NTFS_DIR" ] && [ ! -L "$WEBVIEW2_NTFS_DIR" ]; then
+    mkdir -p "$WEBVIEW2_NVME_DIR"
+    cp -rn "$WEBVIEW2_NTFS_DIR"/* "$WEBVIEW2_NVME_DIR"/ 2>/dev/null || true
+    rm -rf "$WEBVIEW2_NTFS_DIR"
+    ln -s "$WEBVIEW2_NVME_DIR" "$WEBVIEW2_NTFS_DIR"
+elif [ ! -e "$WEBVIEW2_NTFS_DIR" ]; then
+    mkdir -p "$WEBVIEW2_NVME_DIR" "$(dirname "$WEBVIEW2_NTFS_DIR")"
+    ln -s "$WEBVIEW2_NVME_DIR" "$WEBVIEW2_NTFS_DIR"
+fi
+
+# .NET runtime and RyuJIT settings used by Revit, Dynamo and add-ins.
+export DOTNET_gcServer=1
+export DOTNET_TieredPGO=1
+export DOTNET_TC_QuickJitForLoops=1
+export DOTNET_ReadyToRun=1
+export DOTNET_GCDynamicAdaptationMode=1
+export DOTNET_EnableWriteXorExecute=0
+
+# OpenMP settings for RevitWorker and compute add-ins.
+export OMP_PROC_BIND="${OMP_PROC_BIND:-spread}"
+export OMP_PLACES="${OMP_PLACES:-cores}"
+export OMP_DYNAMIC="${OMP_DYNAMIC:-false}"
+export OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-ACTIVE}"
+
+if [ -e /dev/ntsync ]; then
+    export WINENTSYNC="${WINENTSYNC:-1}"
+fi
+
+if [ -f /usr/lib/libjemalloc.so.2 ] && [[ "${LD_PRELOAD:-}" != *libjemalloc.so.2* ]]; then
+    export LD_PRELOAD="/usr/lib/libjemalloc.so.2${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
+
+# Keep Autodesk licensing dialogs centered and above Revit under KWin. This is
+# a no-op on other desktops.
+if command -v kreadconfig6 >/dev/null 2>&1 && command -v kwriteconfig6 >/dev/null 2>&1; then
+    _cur_rules="$(kreadconfig6 --file kwinrulesrc --group General --key rules 2>/dev/null || true)"
+    if [[ ! ",$_cur_rules," =~ ,adsk-licensing-above, ]]; then
+        _new_rules="${_cur_rules:+$_cur_rules,}adsk-licensing-above"
+        kwriteconfig6 --file kwinrulesrc --group General --key rules "$_new_rules"
+    fi
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key Description "Keep Autodesk Licensing Agent Above and Centered"
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key wmclass "adsklicensingagent.exe"
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key wmclassmatch 1
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key above true --type bool
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key aboverule 2
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key ignoregeometry true --type bool
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key ignoregeometryrule 2
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skiptaskbar false --type bool
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skiptaskbarrule 2
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skipswitcher false --type bool
+    kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skipswitcherrule 2
+    command -v qdbus6 >/dev/null 2>&1 && qdbus6 org.kde.KWin /KWin reconfigure 2>/dev/null || true
+fi
+
+cleanup() {
+    pkill -f "revit-webview-watchd[.]py" 2>/dev/null || true
+    WINEPREFIX="$REVIT_PREFIX" "$WINESERVER" -k 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM HUP
+
+# Revit's WebView2 backing surfaces are native child windows under Wine. Keep
+# them attached to the WPF host for Home, Project Browser and web dialogs.
+if [ -x "$WATCHD" ] && ! pgrep -f "revit-webview-watchd[.]py" >/dev/null 2>&1; then
+    WINE="$REVIT_WINE" WINE_BUILD="$(dirname "$(dirname "$REVIT_WINE")")" \
+        REVIT_PREFIX="$REVIT_PREFIX" setsid "$WATCHD" >/dev/null 2>&1 &
+fi
+
+# vcomp140=builtin: Wine's vcomp bounds threads and avoids OpenMP stalls.
+# msftedit/riched20/msls31: native RichEdit and Line Services for viewport text.
+# d3dcompiler_47: the compiler Revit ships with.
+export WINEDLLOVERRIDES="vcomp140=builtin;msftedit=native,builtin;riched20=native,builtin;msls31=native,builtin;d3dcompiler_47=native,builtin;${WINEDLLOVERRIDES:-}"
+
+cd "$REVIT_DIR"
+echo "Starting Revit $REVIT_RELEASE (prefix: $REVIT_PREFIX)"
+env WINEPREFIX="$REVIT_PREFIX" WINEDEBUG="$WINEDEBUG" \
+    DXVK_LOG_LEVEL=none DXVK_CONFIG_FILE="$DXVK_CONF" \
+    DXVK_STATE_CACHE_PATH="$DXVK_STATE_CACHE_PATH" \
+    WINE_DISABLE_CLIP_CURSOR="$WINE_DISABLE_CLIP_CURSOR" \
+    __GL_ALLOW_FXAA_33="$__GL_ALLOW_FXAA_33" \
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="$WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" \
+    WINEDLLOVERRIDES="$WINEDLLOVERRIDES" \
+    "$REVIT_WINE" Revit.exe /nosplash "${args[@]}"
+EXIT_CODE=$?
+
+cleanup
+exit "$EXIT_CODE"
