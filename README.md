@@ -74,8 +74,24 @@ The launcher reads `~/.config/revit-linux/config`, written by the installer.
 | Prefix preparation, fonts, DXVK, DLL rules | works |
 | Revit media extraction and licensing | works (manual-tested) |
 | WPF UI, viewport, WebView2 Home/Project Browser | works on the reference machine |
-| Local prefix with the updated launcher | tested: Home renders, watcher attaches the WebView2 surface |
+| Local prefix with the updated launcher | tested on 2026-12-04: Home renders, watcher attaches the WebView2 surface |
+| 28-patch runtime on the live prefix | tested: new runtime, preserved 11.18 registry, Home renders |
 | Flatpak / prebuilt runtime | not yet |
+
+## Prefix and runtime updates
+
+Two things matter when changing the Wine runtime under an existing Revit
+prefix (both found on the reference NTFS prefix):
+
+- **Do not re-run `wineboot -u` on an existing prefix.** Under the 28-patch
+  runtime it rewrote registry state and left WebView2's Home surface white.
+  `deploy-revit.sh` now keeps the existing registry and only stamps the
+  prefix with the new runtime's `wine.inf` time. Use `--update-prefix` to force
+  Wine's updater.
+- **Revit's prefix starts more reliably with `WINENTSYNC=0`.** The launcher
+  reads it from `~/.config/revit-linux/config`; `deploy-revit.sh` writes `0`
+  by default. `WINENTSYNC=1` can be set explicitly to test the ntsync path.
+- A **new** prefix is still initialised with `wineboot -i` normally.
 
 Known limitations carried over from the investigation:
 
