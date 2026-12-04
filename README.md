@@ -76,6 +76,7 @@ The launcher reads `~/.config/revit-linux/config`, written by the installer.
 | WPF UI, viewport, WebView2 Home/Project Browser | works on the reference machine |
 | Local prefix with the updated launcher | tested on 2026-12-04: Home renders, watcher attaches the WebView2 surface |
 | 28-patch runtime on the live prefix | tested: new runtime, preserved 11.18 registry, Home renders |
+| Model viewport and Project Browser | tested: `Project1.rvt` and `Penthouse-Farlova.rvt` render; Project Browser tree is populated |
 | Flatpak / prebuilt runtime | not yet |
 
 ## Prefix and runtime updates
