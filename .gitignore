@@ -13,3 +13,4 @@ tools/revit-bridge/bin/
 build-runtime-local.sh
 prefix-backup-*/
 build-resume-local.sh
+test-prefix-*/
