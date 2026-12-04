@@ -218,7 +218,7 @@ REVIT_PREFIX="$PREFIX"
 REVIT_WINE="$WINE_BIN"
 REVIT_RELEASE="$RELEASE"
 # Revit's prefix initialises more reliably without Wine's ntsync path.
-WINENTSYNC="${WINENTSYNC:-0}"
+WINENTSYNC="\${WINENTSYNC:-0}"
 EOF
 install -m 755 "$SCRIPT_DIR/revit" "$BIN_DIR/revit-$RELEASE"
 install -m 755 "$SCRIPT_DIR/revit-signin-handler" "$BIN_DIR/revit-signin-handler"
