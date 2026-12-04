@@ -34,7 +34,9 @@ cd revit-linux
 
 1. builds Wine 11.18 with the 28 patches in `patches/` (or reuses a runtime
    whose `.revit-linux-patchset` matches);
-2. creates the prefix, installs Microsoft core fonts and DXVK;
+2. creates the prefix, installs Microsoft core fonts and DXVK; a prefix whose
+   `.update-timestamp` already matches the runtime's `wine.inf` is not run
+   through `wineboot -u` again;
 3. installs the prerequisites from the Revit media, the Autodesk licensing
    service and Identity Manager;
 4. extracts the AdIX packages and applies their registry hives;
@@ -68,11 +70,11 @@ The launcher reads `~/.config/revit-linux/config`, written by the installer.
 
 | Area | State |
 |---|---|
-| Wine runtime with the Revit patch stack | builds |
+| Wine runtime with the Revit patch stack | builds; all 28 patches apply to a clean Wine 11.18 tree |
 | Prefix preparation, fonts, DXVK, DLL rules | works |
 | Revit media extraction and licensing | works (manual-tested) |
 | WPF UI, viewport, WebView2 Home/Project Browser | works on the reference machine |
-| Local prefix with the updated launcher | tested separately |
+| Local prefix with the updated launcher | tested: Home renders, watcher attaches the WebView2 surface |
 | Flatpak / prebuilt runtime | not yet |
 
 Known limitations carried over from the investigation:

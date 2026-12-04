@@ -258,8 +258,9 @@ EOF
     changed=1
 fi
 if command -v xdg-mime >/dev/null; then
-    xdg-mime default revit-signin-handler.desktop x-scheme-handler/adskidmgr
-    xdg-mime default revit-signin-handler.desktop x-scheme-handler/adsk.idmgr
+    # KDE's xdg-mime warns when qtpaths is absent but still writes the defaults.
+    xdg-mime default revit-signin-handler.desktop x-scheme-handler/adskidmgr 2>/dev/null || true
+    xdg-mime default revit-signin-handler.desktop x-scheme-handler/adsk.idmgr 2>/dev/null || true
 fi
 if [ "$changed" -eq 1 ] && command -v update-desktop-database >/dev/null; then
     update-desktop-database "$DATA_DIR/applications" || true
