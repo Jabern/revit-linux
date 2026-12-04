@@ -95,9 +95,21 @@ download() {
 }
 
 # 1. Prefix ---------------------------------------------------------------------
+# Running wineboot -u unconditionally on a large prefix can take many minutes.
+# Wine writes .update-timestamp when the prefix matches its wine.inf; only
+# update when that stamp differs from this runtime's wine.inf (the same check
+# rhino-linux uses).
+WINE_INF=""
+for candidate in "$(dirname "$WINE_BIN")/../share/wine/wine.inf" \
+                 "$(dirname "$WINE_BIN")/../loader/wine.inf"; do
+    if [ -f "$candidate" ]; then WINE_INF="$candidate"; break; fi
+done
+stamp="$(tr -d '\r' < "$PREFIX/.update-timestamp" 2>/dev/null || true)"
 if [ ! -d "$PREFIX/drive_c" ]; then
     step "Creating Wine prefix $PREFIX"
     "$WINE_BIN" wineboot -i
+elif [ -n "$WINE_INF" ] && [ "$stamp" = "$(stat -c %Y "$WINE_INF")" ]; then
+    step "Wine prefix is up to date"
 else
     step "Updating Wine prefix $PREFIX"
     "$WINE_BIN" wineboot -u
