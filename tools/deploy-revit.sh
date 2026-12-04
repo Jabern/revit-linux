@@ -32,7 +32,7 @@ done
 [ -n "$PREFIX" ] && [ -x "$WINE_BIN" ] || { echo "Usage: $0 --prefix <PREFIX> --wine <WINE>" >&2; exit 1; }
 
 WINESERVER_BIN="$(dirname "$WINE_BIN")/wineserver"
-export WINEPREFIX="$PREFIX" WINEDEBUG=-all
+export WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEARCH=win64
 unset WINEDLLOVERRIDES
 RELEASE=2027
 REVIT_DIR="$PREFIX/drive_c/Program Files/Autodesk/Revit $RELEASE"
