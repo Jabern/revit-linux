@@ -10,3 +10,5 @@ tools/webview-watchd.lock
 tools/revit-bridge/obj/
 tools/revit-bridge/out/
 tools/revit-bridge/bin/
+build-runtime-local.sh
+prefix-backup-*/
