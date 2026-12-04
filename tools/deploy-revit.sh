@@ -8,7 +8,7 @@
 #   4. post-install fixes, once Revit is installed in the prefix
 #   5. launcher, desktop entry and the Autodesk sign-in handler
 #
-# Usage: deploy-revit.sh --prefix <PREFIX> --wine <WINE>
+# Usage: deploy-revit.sh --prefix <PREFIX> --wine <WINE> [--update-prefix]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -22,14 +22,16 @@ PYTHON="$DATA_DIR/revit-linux/venv/bin/python"
 
 PREFIX=""
 WINE_BIN=""
+UPDATE_PREFIX=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --prefix) PREFIX="$2"; shift 2 ;;
         --wine) WINE_BIN="$2"; shift 2 ;;
+        --update-prefix) UPDATE_PREFIX=1; shift ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
-[ -n "$PREFIX" ] && [ -x "$WINE_BIN" ] || { echo "Usage: $0 --prefix <PREFIX> --wine <WINE>" >&2; exit 1; }
+[ -n "$PREFIX" ] && [ -x "$WINE_BIN" ] || { echo "Usage: $0 --prefix <PREFIX> --wine <WINE> [--update-prefix]" >&2; exit 1; }
 
 WINESERVER_BIN="$(dirname "$WINE_BIN")/wineserver"
 export WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEARCH=win64
@@ -95,10 +97,11 @@ download() {
 }
 
 # 1. Prefix ---------------------------------------------------------------------
-# Running wineboot -u unconditionally on a large prefix can take many minutes.
-# Wine writes .update-timestamp when the prefix matches its wine.inf; only
-# update when that stamp differs from this runtime's wine.inf (the same check
-# rhino-linux uses).
+# Wine writes .update-timestamp when the prefix matches its wine.inf. Re-running
+# `wineboot -u` on an existing Revit prefix under a changed runtime rewrote
+# registry state and left WebView2's Home surface white (tested 2026-12-04).
+# Keep the existing registry by default; pass --update-prefix to force Wine's
+# updater. New prefixes still initialise normally.
 WINE_INF=""
 for candidate in "$(dirname "$WINE_BIN")/../share/wine/wine.inf" \
                  "$(dirname "$WINE_BIN")/../loader/wine.inf"; do
@@ -110,11 +113,14 @@ if [ ! -d "$PREFIX/drive_c" ]; then
     "$WINE_BIN" wineboot -i
 elif [ -n "$WINE_INF" ] && [ "$stamp" = "$(stat -c %Y "$WINE_INF")" ]; then
     step "Wine prefix is up to date"
-else
-    step "Updating Wine prefix $PREFIX"
+elif [ "$UPDATE_PREFIX" -eq 1 ]; then
+    step "Updating Wine prefix $PREFIX (forced)"
     "$WINE_BIN" wineboot -u
+else
+    step "Keeping the existing prefix registry (use --update-prefix to force an update)"
+    [ -n "$WINE_INF" ] && printf '%s' "$(stat -c %Y "$WINE_INF")" > "$PREFIX/.update-timestamp"
 fi
-"$WINESERVER_BIN" -w
+timeout 30 "$WINESERVER_BIN" -w 2>/dev/null || true
 
 # 2. Fonts ----------------------------------------------------------------------
 FONTS_DIR="$PREFIX/drive_c/windows/Fonts"
@@ -201,7 +207,7 @@ if [ -f "$REVIT_DIR/Revit.exe" ]; then
         "$PYTHON" "$SCRIPT_DIR/patch-webview2-sdk.py" "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" >/dev/null
     fi
 fi
-"$WINESERVER_BIN" -w
+timeout 30 "$WINESERVER_BIN" -w 2>/dev/null || true
 
 # 5. Desktop integration ----------------------------------------------------------
 step "Installing launcher and desktop entries"
@@ -211,6 +217,8 @@ cat > "$CONFIG_DIR/config" <<EOF
 REVIT_PREFIX="$PREFIX"
 REVIT_WINE="$WINE_BIN"
 REVIT_RELEASE="$RELEASE"
+# Revit's prefix initialises more reliably without Wine's ntsync path.
+WINENTSYNC="${WINENTSYNC:-0}"
 EOF
 install -m 755 "$SCRIPT_DIR/revit" "$BIN_DIR/revit-$RELEASE"
 install -m 755 "$SCRIPT_DIR/revit-signin-handler" "$BIN_DIR/revit-signin-handler"
