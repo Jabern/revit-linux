@@ -1,0 +1,34 @@
+diff --git a/dlls/vcomp/main.c b/dlls/vcomp/main.c
+index 20a3b43..421f29d 100644
+--- a/dlls/vcomp/main.c
++++ b/dlls/vcomp/main.c
+@@ -1171,10 +1171,10 @@ void CDECL _vcomp_for_static_init(int first, int last, int step, int chunksize,
+     }
+ 
+     if (first < last)
+-        iterations = 1 + (last - first) / step;
++        iterations = 1 + ((unsigned int)last - first) / step;
+     else
+     {
+-        iterations = 1 + (first - last) / step;
++        iterations = 1 + ((unsigned int)first - last) / step;
+         step *= -1;
+     }
+ 
+diff --git a/dlls/vcomp/tests/vcomp.c b/dlls/vcomp/tests/vcomp.c
+index c90c22c..4a34366 100644
+--- a/dlls/vcomp/tests/vcomp.c
++++ b/dlls/vcomp/tests/vcomp.c
+@@ -1029,10 +1029,10 @@ static DWORD CDECL my_for_static_init(int first, int last, int step, int chunksi
+     }
+ 
+     if (first < last)
+-        iterations = 1 + (last - first) / step;
++        iterations = 1 + ((unsigned int)last - first) / step;
+     else
+     {
+-        iterations = 1 + (first - last) / step;
++        iterations = 1 + ((unsigned int)first - last) / step;
+         step *= -1;
+     }
+ 

@@ -1,0 +1,13 @@
+diff --git a/dlls/ncrypt/main.c b/dlls/ncrypt/main.c
+index fbe8f83..10e4327 100644
+--- a/dlls/ncrypt/main.c
++++ b/dlls/ncrypt/main.c
+@@ -216,6 +216,8 @@ static struct key *create_key_object(enum algid algid, NCRYPT_PROV_HANDLE provid
+                             sizeof(BCRYPT_ECDSA_P256_ALGORITHM));
+         set_object_property(&key->obj, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)BCRYPT_ECDSA_ALGORITHM,
+                             sizeof(BCRYPT_ECDSA_ALGORITHM));
++        dw_value = 64;
++        set_object_property(&key->obj, BCRYPT_SIGNATURE_LENGTH, (BYTE *)&dw_value, sizeof(dw_value));
+         break;
+ 
+     case ECDSA_P384:

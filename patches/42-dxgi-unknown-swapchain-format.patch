@@ -1,8 +1,8 @@
 diff --git a/dlls/dxgi/utils.c b/dlls/dxgi/utils.c
-index 49610cb077c..e8531ae0357 100644
+index 3334f0bd..f10d35d4 100644
 --- a/dlls/dxgi/utils.c
 +++ b/dlls/dxgi/utils.c
-@@ -626,7 +626,17 @@ HRESULT wined3d_swapchain_desc_from_dxgi(struct wined3d_swapchain_desc *wined3d_
+@@ -627,7 +627,17 @@ HRESULT wined3d_swapchain_desc_from_dxgi(struct wined3d_swapchain_desc *wined3d_
      wined3d_desc->output = dxgi_output->wined3d_output;
      wined3d_desc->backbuffer_width = dxgi_desc->Width;
      wined3d_desc->backbuffer_height = dxgi_desc->Height;

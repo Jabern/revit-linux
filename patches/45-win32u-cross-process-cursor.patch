@@ -1,8 +1,8 @@
 diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
-index b7bb8112476..cc3333e389f 100644
+index 1dfcb6e2..6c6210d9 100644
 --- a/dlls/win32u/cursoricon.c
 +++ b/dlls/win32u/cursoricon.c
-@@ -76,7 +76,28 @@ static struct cursoricon_object *get_icon_ptr( HICON handle )
+@@ -78,7 +78,28 @@ static struct cursoricon_object *get_icon_ptr( HICON handle )
  
  BOOL process_wine_setcursor( HWND hwnd, HWND window, HCURSOR handle )
  {
@@ -32,10 +32,10 @@ index b7bb8112476..cc3333e389f 100644
      return TRUE;
  }
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index 8c9a2aaef7c..6dd45a77087 100644
+index b6abebb4..7aabb6f8 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
-@@ -2221,8 +2221,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+@@ -2219,8 +2219,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
          if (wparam & SET_CURSOR_FSCLIP) return clip_fullscreen_window( hwnd, FALSE );
          return process_wine_clipcursor( hwnd, wparam, lparam );
      case WM_WINE_SETCURSOR:
@@ -45,7 +45,7 @@ index 8c9a2aaef7c..6dd45a77087 100644
      case WM_WINE_IME_NOTIFY:
      {
          HWND ime_hwnd = get_default_ime_window( hwnd );
-@@ -3864,6 +3863,20 @@ static LRESULT send_inter_thread_callback( HWND hwnd, UINT msg, WPARAM wp, LPARA
+@@ -3884,6 +3883,20 @@ static LRESULT send_inter_thread_callback( HWND hwnd, UINT msg, WPARAM wp, LPARA
      return send_inter_thread_message( info, result );
  }
  
@@ -67,10 +67,10 @@ index 8c9a2aaef7c..6dd45a77087 100644
   *           send_internal_message_timeout
   *
 diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
-index 26bab84b2e7..186432b5b69 100644
+index 3a9dfa2f..d86623c0 100644
 --- a/dlls/win32u/ntuser_private.h
 +++ b/dlls/win32u/ntuser_private.h
-@@ -224,6 +224,8 @@ extern struct vulkan_instance *vulkan_instance_create( const struct vulkan_insta
+@@ -225,6 +225,8 @@ extern struct vulkan_instance *vulkan_instance_create( const struct vulkan_insta
  HANDLE alloc_user_handle( void *ptr, unsigned short type );
  void *free_user_handle( HANDLE handle, unsigned short type );
  void *get_user_handle_ptr( HANDLE handle, unsigned short type );
@@ -80,10 +80,10 @@ index 26bab84b2e7..186432b5b69 100644
  void *next_thread_user_object( UINT tid, HANDLE *handle, unsigned short type );
  UINT win_set_flags( HWND hwnd, UINT set_mask, UINT clear_mask );
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
-index 8ddc40fb17f..a85aef9cbe3 100644
+index 490f6bdd..4d73ce7f 100644
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
-@@ -139,6 +139,15 @@ static BOOL get_user_entry( HANDLE handle, unsigned short type, struct user_entr
+@@ -137,6 +137,15 @@ static BOOL get_user_entry( HANDLE handle, unsigned short type, struct user_entr
      return TRUE;
  }
  

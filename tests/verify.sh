@@ -38,14 +38,19 @@ revit_write_desktop_entry "$file" "${text/Name=Revit/Name=Revit 2027}"
 echo "ok: first write changes, identical write is a no-op, temp files cleaned"
 
 echo "== patch stack =="
+# Later patches build on earlier ones, so the series is applied for real, in
+# order, to a copy of the tree (a reflink copy where the filesystem has them).
 if [ "${1:-}" != "" ]; then
     src="$1"
     [ -d "$src/dlls" ] || { echo "not a Wine tree: $src" >&2; exit 1; }
+    tree="$work/wine"
+    cp -a --reflink=auto "$src" "$tree"
+    rm -rf "$tree/.git"
     for p in patches/*.patch; do
         printf '%-58s ' "$(basename "$p")"
-        patch -p1 -N --dry-run -s -d "$src" < "$p"
+        patch -p1 -N -s -d "$tree" < "$p"
         echo OK
     done
 else
-    echo "skipped (pass a clean Wine 11.18 tree to check the stack)"
+    echo "skipped (pass a clean Wine 12.0-rc1 tree to check the stack)"
 fi

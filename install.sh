@@ -15,7 +15,7 @@
 #   --no-materials      skip the Autodesk material library (2.9 GB)
 #   --wine <PATH>       use an existing patched wine binary
 #   --build-wine        build the patched Wine runtime from source
-#   --wine-src <DIR>    Wine 11.18 source tree to patch and build (implies --build-wine)
+#   --wine-src <DIR>    Wine 12.0-rc1 source tree to patch and build (implies --build-wine)
 #   -h, --help          show this help
 # ==============================================================================
 set -euo pipefail
@@ -24,7 +24,7 @@ REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
 RUNTIME_DIR="$DATA_DIR/wine-revit"
 VENV_DIR="$DATA_DIR/revit-linux/venv"
-WINE_VERSION=wine-11.18
+WINE_VERSION=wine-12.0-rc1
 
 # Pre-built runtime published by this repository's CI (empty: build from source).
 RUNTIME_URL=""
@@ -86,6 +86,13 @@ build_runtime() {
     id="$(patchset_id)"
     jobs="$(nproc)"
     step "Building the patched Wine runtime ($jobs jobs)"
+    # A source tree of another Wine version (an older revit-linux) can't take
+    # this patch set: the installer's own clone is replaced, --wine-src is not.
+    if [ -d "$src" ] && [ "$(cat "$src/VERSION" 2>/dev/null)" != "Wine version ${WINE_VERSION#wine-}" ]; then
+        [ -z "$WINE_SRC" ] || fail "$src is not a $WINE_VERSION source tree"
+        echo "  replacing $src ($(cat "$src/VERSION" 2>/dev/null || echo unknown version))"
+        rm -rf "$src" "$build"
+    fi
     if [ ! -d "$src" ]; then
         git clone --depth 1 --branch "$WINE_VERSION" https://gitlab.winehq.org/wine/wine.git "$src"
     fi
@@ -107,8 +114,13 @@ build_runtime() {
             echo "$id" > "$src_stamp"
         )
     fi
+    # The MinGW C++ compilers build icu.dll, which .NET uses for globalization.
     if command -v ccache >/dev/null; then
-        cc=(CC="ccache gcc" i386_CC="ccache i686-w64-mingw32-gcc" x86_64_CC="ccache x86_64-w64-mingw32-gcc")
+        cc=(CC="ccache gcc" CXX="ccache g++"
+            i386_CC="ccache i686-w64-mingw32-gcc" i386_CXX="ccache i686-w64-mingw32-g++"
+            x86_64_CC="ccache x86_64-w64-mingw32-gcc" x86_64_CXX="ccache x86_64-w64-mingw32-g++")
+    else
+        cc=(CXX="g++" i386_CXX="i686-w64-mingw32-g++" x86_64_CXX="x86_64-w64-mingw32-g++")
     fi
     mkdir -p "$build"
     (
@@ -117,6 +129,8 @@ build_runtime() {
             --disable-tests --without-capi --without-gstreamer "${cc[@]}" > configure.log
         grep -q '^#define SONAME_LIBXDAMAGE ' include/config.h ||
             fail "libXdamage development files are missing (viewport repaint support)"
+        grep -q 'dlls/icu/x86_64-windows/icu.dll' Makefile ||
+            fail "icu.dll would not be built: install the MinGW C++ compiler (g++-mingw-w64 or mingw64-gcc-c++)"
         make -j"$jobs" > make.log
         rm -rf "$RUNTIME_DIR"
         make install > install.log

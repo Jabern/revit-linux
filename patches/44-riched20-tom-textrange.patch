@@ -1,5 +1,5 @@
 diff --git a/dlls/riched20/editor.c b/dlls/riched20/editor.c
-index 72d25d3946d..d4cf4de06e4 100644
+index 72d25d39..d4cf4de0 100644
 --- a/dlls/riched20/editor.c
 +++ b/dlls/riched20/editor.c
 @@ -3013,6 +3013,7 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
@@ -11,7 +11,7 @@ index 72d25d3946d..d4cf4de06e4 100644
  
    hdc = ITextHost_TxGetDC( ed->texthost );
 diff --git a/dlls/riched20/editstr.h b/dlls/riched20/editstr.h
-index 1f766a36646..b6760d4544c 100644
+index 1f766a36..b6760d45 100644
 --- a/dlls/riched20/editstr.h
 +++ b/dlls/riched20/editstr.h
 @@ -398,6 +398,7 @@ typedef struct tagME_TextEditor
@@ -23,7 +23,7 @@ index 1f766a36646..b6760d4544c 100644
    int total_rows;
    int nEventMask;
 diff --git a/dlls/riched20/richole.c b/dlls/riched20/richole.c
-index 856f1582285..f4f3dd80ef6 100644
+index 856f1582..f4f3dd80 100644
 --- a/dlls/riched20/richole.c
 +++ b/dlls/riched20/richole.c
 @@ -20,6 +20,7 @@

@@ -9,5 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Shell and Python checks
-        run: ./tests/verify.sh
+      - name: Fetch a clean Wine 12.0-rc1 tree
+        run: git clone --depth 1 --branch wine-12.0-rc1 https://gitlab.winehq.org/wine/wine.git "$RUNNER_TEMP/wine"
+      - name: Shell and Python checks, patch series
+        run: ./tests/verify.sh "$RUNNER_TEMP/wine"
