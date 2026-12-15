@@ -168,9 +168,11 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
-# Revit's WebView2 backing surfaces are native child windows under Wine. Keep
-# them attached to the WPF host for Home, Project Browser and web dialogs.
-if [ -x "$WATCHD" ] && ! pgrep -f "revit-webview-watchd[.]py" >/dev/null 2>&1; then
+# The Wine 12 runtime composes WebView2's surfaces into the WPF host itself
+# (patches 03 and 07). The old X11 reparent watcher, needed on Wine 11.18, is
+# kept for testing: REVIT_WEBVIEW_WATCH=1 starts it.
+if [ "${REVIT_WEBVIEW_WATCH:-0}" = 1 ] && [ -x "$WATCHD" ] &&
+   ! pgrep -f "revit-webview-watchd[.]py" >/dev/null 2>&1; then
     WINE="$REVIT_WINE" WINE_BUILD="$(dirname "$(dirname "$REVIT_WINE")")" \
         REVIT_PREFIX="$REVIT_PREFIX" setsid "$WATCHD" >/dev/null 2>&1 &
 fi

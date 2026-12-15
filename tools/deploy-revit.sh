@@ -177,6 +177,11 @@ trap 'rm -f "$REG"' EXIT
         echo '"dxgi"="builtin"'
         echo
     done
+    # WebView2 on wined3d's Vulkan renderer, as Rhino on Linux does: Home
+    # redraws when Revit returns to it from a model.
+    echo '[HKEY_CURRENT_USER\Software\Wine\AppDefaults\msedgewebview2.exe\Direct3D]'
+    echo '"renderer"="vulkan"'
+    echo
 } > "$REG"
 step "Applying font and DLL configuration"
 "$WINE_BIN" regedit /S "$REG"
@@ -222,8 +227,8 @@ WINENTSYNC="\${WINENTSYNC:-0}"
 EOF
 install -m 755 "$SCRIPT_DIR/revit" "$BIN_DIR/revit-$RELEASE"
 install -m 755 "$SCRIPT_DIR/revit-signin-handler" "$BIN_DIR/revit-signin-handler"
-# WebView2 backing surfaces are native child windows under Wine; the watcher
-# keeps them attached to the WPF host (Home, Project Browser, dialogs).
+# The X11 reparent watcher for WebView2 surfaces. Wine 12 doesn't need it; the
+# launcher starts it only with REVIT_WEBVIEW_WATCH=1.
 for f in revit-webview-watchd.py webview-watch.exe x11_tree x11_reparent; do
     install -m 755 "$SCRIPT_DIR/$f" "$BIN_DIR/$f"
 done
