@@ -22,7 +22,9 @@ REVIT_RELEASE="${REVIT_RELEASE:-2027}"
 TEMPLATE="${ENV_TEMPLATE:-${REVIT_TEMPLATE:-C:\\ProgramData\\Autodesk\\RVT $REVIT_RELEASE\\Templates\\English\\Default-Multi-Discipline_Metric.rte}}"
 
 WINESERVER="$(dirname "$REVIT_WINE")/wineserver"
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+SELF="$(readlink -f "$0")"
+SCRIPT_DIR="$(dirname "$SELF")"
+ORIG_ARGS=("$@")
 WATCHD="$SCRIPT_DIR/revit-webview-watchd.py"
 REVIT_DIR="$REVIT_PREFIX/drive_c/Program Files/Autodesk/Revit $REVIT_RELEASE"
 JOURNALS="$REVIT_PREFIX/drive_c/users/$USER/AppData/Local/Autodesk/Revit/Autodesk Revit $REVIT_RELEASE/Journals"
@@ -40,7 +42,32 @@ case "${1:-}" in
         exit 0 ;;
 esac
 
+# Revit isn't installed (yet): in the Flatpak, whose Revit menu entry is always
+# there, open the setup app instead of failing without a window.
+if [ ! -x "$REVIT_WINE" ] || [ ! -f "$REVIT_DIR/Revit.exe" ]; then
+    if [ "${1:-}" != "--stop" ] && [ -n "${FLATPAK_ID:-}" ] && command -v revit-on-linux >/dev/null 2>&1; then
+        exec revit-on-linux
+    fi
+fi
 [ -x "$REVIT_WINE" ] || { echo "error: Wine runtime not found at $REVIT_WINE" >&2; exit 1; }
+
+# Every `flatpak run` is a sandbox with its own process ids, while all of them
+# share the wineserver socket in /tmp. A wineserver can only manage processes
+# with ids it knows, so Wine refuses processes of another instance; run in the
+# instance that runs the prefix's wineserver instead, through its broker.
+BROKER="$SCRIPT_DIR/revit-broker.py"
+use_broker() {
+    [ -n "${FLATPAK_ID:-}" ] && [ -z "${REVIT_BROKER_CHILD:-}" ] && [ -f "$BROKER" ] &&
+        [ -d "$REVIT_PREFIX" ] && command -v python3 >/dev/null 2>&1
+}
+# forward_to_broker ARG...: run this launcher there; status 3: no broker
+forward_to_broker() {
+    python3 "$BROKER" run "$REVIT_PREFIX" -- "$SELF" "$@"
+}
+if use_broker; then
+    rc=0; forward_to_broker "${ORIG_ARGS[@]}" || rc=$?
+    [ "$rc" -eq 3 ] || exit "$rc"
+fi
 
 case "${1:-}" in
     --stop)
@@ -80,6 +107,21 @@ if pgrep -x "Revit.exe" >/dev/null 2>&1; then
     fi
     echo "Revit is already running."
     exit 0
+fi
+
+# The prefix keeps its registry when the runtime changes (deploy-revit.sh): Wine
+# runs `wineboot -u` when .update-timestamp differs from its wine.inf, which once
+# left WebView2's Home page white. Stamp the prefix for this runtime instead, so a
+# reinstalled runtime, or the Flatpak and a terminal install taking turns on one
+# prefix, start it as it is. "disable" (Wine's own opt-out) is left alone.
+WINE_INF="$(dirname "$REVIT_WINE")/../share/wine/wine.inf"
+STAMP="$REVIT_PREFIX/.update-timestamp"
+if [ -f "$WINE_INF" ] && [ -f "$STAMP" ]; then
+    want="$(stat -c %Y "$WINE_INF")"
+    have="$(tr -d '\r\n' < "$STAMP")"
+    if [ "$have" != "$want" ] && [ "$have" != disable ]; then
+        printf '%s' "$want" > "$STAMP"
+    fi
 fi
 
 # Remove the old licensing hook DLLs and stale licensing agents from a crash.
@@ -137,6 +179,8 @@ if [ -e /dev/ntsync ]; then
 fi
 
 if [ -f /usr/lib/libjemalloc.so.2 ] && [[ "${LD_PRELOAD:-}" != *libjemalloc.so.2* ]]; then
+    # revit-open-url gives web browsers started from Wine their own LD_PRELOAD back.
+    export REVIT_ORIG_LD_PRELOAD="${LD_PRELOAD:-}"
     export LD_PRELOAD="/usr/lib/libjemalloc.so.2${LD_PRELOAD:+:$LD_PRELOAD}"
 fi
 
@@ -160,6 +204,16 @@ if command -v kreadconfig6 >/dev/null 2>&1 && command -v kwriteconfig6 >/dev/nul
     kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skipswitcher false --type bool
     kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skipswitcherrule 2
     command -v qdbus6 >/dev/null 2>&1 && qdbus6 org.kde.KWin /KWin reconfigure 2>/dev/null || true
+fi
+
+# This instance runs the prefix's wineserver: take the broker, so that later
+# launches run here. If another instance just took it, run there instead.
+if use_broker; then
+    rc=0; python3 "$BROKER" claim "$REVIT_PREFIX" || rc=$?
+    if [ "$rc" -eq 4 ]; then
+        rc=0; forward_to_broker "${ORIG_ARGS[@]}" || rc=$?
+        exit "$rc"
+    fi
 fi
 
 cleanup() {

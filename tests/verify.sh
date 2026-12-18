@@ -6,11 +6,19 @@ REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 cd "$REPO"
 
 echo "== shell syntax =="
-bash -n install.sh tools/deploy-revit.sh tools/revit tools/revit-signin-handler
+bash -n install.sh tools/deploy-revit.sh tools/revit tools/revit-signin-handler tools/revit-open-url \
+    tests/setup-test.sh flatpak/*.sh
 
 echo "== python syntax =="
-python3 -m py_compile tools/extract-icon.py tools/install-revit-media.py \
-    tools/patch-webview2-sdk.py tools/revit-webview-watchd.py
+python3 -m py_compile tools/*.py
+
+echo "== Flatpak metadata =="
+if command -v desktop-file-validate >/dev/null && command -v appstreamcli >/dev/null; then
+    desktop-file-validate flatpak/*.desktop
+    appstreamcli validate --no-net --pedantic flatpak/*.metainfo.xml
+else
+    echo "skipped (desktop-file-validate and appstreamcli are not installed)"
+fi
 
 echo "== atomic desktop entry writer =="
 helper="$(mktemp)"

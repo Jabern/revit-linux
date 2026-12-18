@@ -11,6 +11,8 @@
  *   webview-watch.exe once        -> one sweep, print to stdout (diagnostic)
  *   webview-watch.exe [logfile]   -> sweep every 300 ms, append events
  *
+ * Build: x86_64-w64-mingw32-gcc -O2 -s -municode -o webview-watch.exe webview-watch.c
+ *
  * Emitted line:  attach <surf_whole> <top_whole> <x> <y> <w> <h>
  * (x,y,w,h in virtual-screen pixels; whole ids are X11 window ids)
  */

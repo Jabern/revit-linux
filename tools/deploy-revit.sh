@@ -87,7 +87,7 @@ download() {
     local url="$1" file="$2" sum="$3"
     if [ -f "$file" ] && sha256_ok "$sum" "$file"; then return 0; fi
     mkdir -p "$(dirname "$file")"
-    curl -fsSL -o "$file.part" "$url"
+    curl -fsSL --retry 3 --retry-delay 5 -o "$file.part" "$url"
     if ! sha256_ok "$sum" "$file.part"; then
         rm -f "$file.part"
         echo "error: checksum mismatch for $url" >&2
@@ -110,6 +110,18 @@ done
 stamp="$(tr -d '\r' < "$PREFIX/.update-timestamp" 2>/dev/null || true)"
 if [ ! -d "$PREFIX/drive_c" ]; then
     step "Creating Wine prefix $PREFIX"
+    # wineboot installs Wine Mono and Gecko into a new prefix (the tested prefix has
+    # Mono). Staged in Wine's cache, they install without a download prompt, which
+    # without a display would wait for an answer that never comes.
+    ADDON_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/wine"
+    while read -r addon sum; do
+        download "https://dl.winehq.org/wine/$addon" "$ADDON_CACHE/${addon##*/}" "$sum" ||
+            echo "warning: could not download ${addon##*/}; Wine will ask to install it" >&2
+    done <<'ADDONS'
+wine-mono/11.3.0/wine-mono-11.3.0-x86.msi df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3
+wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi 26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6
+wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f
+ADDONS
     "$WINE_BIN" wineboot -i
 elif [ -n "$WINE_INF" ] && [ "$stamp" = "$(stat -c %Y "$WINE_INF")" ]; then
     step "Wine prefix is up to date"
@@ -136,6 +148,9 @@ if [ ! -f "$FONTS_DIR/arial.ttf" ]; then
     cp -f "$tmp"/*.ttf "$FONTS_DIR/"
     rm -rf "$tmp"
 fi
+
+# Wine opens web links with this (the Flatpak has it in its own bin folder).
+if [ -n "${FLATPAK_ID:-}" ]; then OPEN_URL=/app/bin/revit-open-url; else OPEN_URL="$BIN_DIR/revit-open-url"; fi
 
 REG="$(mktemp --suffix=.reg)"
 trap 'rm -f "$REG"' EXIT
@@ -182,6 +197,11 @@ trap 'rm -f "$REG"' EXIT
     echo '[HKEY_CURRENT_USER\Software\Wine\AppDefaults\msedgewebview2.exe\Direct3D]'
     echo '"renderer"="vulkan"'
     echo
+    # Web links (Autodesk sign-in) open through revit-open-url, which gives the
+    # browser its own environment back; see that script.
+    echo '[HKEY_CURRENT_USER\Software\Wine\WineBrowser]'
+    echo "\"Browsers\"=\"$OPEN_URL,xdg-open\""
+    echo
 } > "$REG"
 step "Applying font and DLL configuration"
 "$WINE_BIN" regedit /S "$REG"
@@ -214,28 +234,59 @@ if [ -f "$REVIT_DIR/Revit.exe" ]; then
 fi
 timeout 30 "$WINESERVER_BIN" -w 2>/dev/null || true
 
-# 5. Desktop integration ----------------------------------------------------------
-step "Installing launcher and desktop entries"
-mkdir -p "$CONFIG_DIR" "$BIN_DIR" "$DATA_DIR/applications" "$DATA_DIR/icons/hicolor/256x256/apps"
-cat > "$CONFIG_DIR/config" <<EOF
-# revit-linux configuration (written by deploy-revit.sh)
-REVIT_PREFIX="$PREFIX"
-REVIT_WINE="$WINE_BIN"
-REVIT_RELEASE="$RELEASE"
+# 5. Configuration and desktop integration ----------------------------------------
+# config_set KEY VALUE: set KEY="VALUE" and keep every other line (the setup app
+# keeps its own settings in the same file).
+CONFIG_FILE="$CONFIG_DIR/config"
+config_set() {
+    mkdir -p "$CONFIG_DIR"
+    [ -f "$CONFIG_FILE" ] || echo "# revit-linux configuration (written by deploy-revit.sh)" > "$CONFIG_FILE"
+    { grep -v "^$1=" "$CONFIG_FILE" || true; printf '%s="%s"\n' "$1" "$2"; } > "$CONFIG_FILE.tmp"
+    mv -f "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+}
+step "Saving the launcher configuration"
+config_set REVIT_PREFIX "$PREFIX"
+config_set REVIT_WINE "$WINE_BIN"
+config_set REVIT_RELEASE "$RELEASE"
+if ! grep -q '^WINENTSYNC=' "$CONFIG_FILE"; then
+    # expanded by the launcher when it reads the file: the environment still wins
+    cat >> "$CONFIG_FILE" <<'EOF'
 # Revit's prefix initialises more reliably without Wine's ntsync path.
-WINENTSYNC="\${WINENTSYNC:-0}"
+WINENTSYNC="${WINENTSYNC:-0}"
 EOF
+fi
+
+# Revit's icon, for the menu entry and the setup app. It comes from the user's own
+# installation; it is not part of this repository.
+ICON="$DATA_DIR/revit-linux/revit-$RELEASE.png"
+if [ -f "$REVIT_DIR/Revit.exe" ] && [ ! -s "$ICON" ]; then
+    mkdir -p "$(dirname "$ICON")"
+    "$PYTHON" "$SCRIPT_DIR/extract-icon.py" "$REVIT_DIR/Revit.exe" IDI_APPICON_REVIT "$ICON" || true
+fi
+
+# The Flatpak exports its own menu entries (the setup app, Revit and the Autodesk
+# sign-in handler) and has the launcher in its own bin folder.
+if [ -n "${FLATPAK_ID:-}" ]; then
+    step "Prefix ready: $PREFIX"
+    exit 0
+fi
+
+step "Installing launcher and desktop entries"
+mkdir -p "$BIN_DIR" "$DATA_DIR/applications" "$DATA_DIR/icons/hicolor/256x256/apps"
 install -m 755 "$SCRIPT_DIR/revit" "$BIN_DIR/revit-$RELEASE"
 install -m 755 "$SCRIPT_DIR/revit-signin-handler" "$BIN_DIR/revit-signin-handler"
+install -m 755 "$SCRIPT_DIR/revit-open-url" "$BIN_DIR/revit-open-url"
 # The X11 reparent watcher for WebView2 surfaces. Wine 12 doesn't need it; the
 # launcher starts it only with REVIT_WEBVIEW_WATCH=1.
 for f in revit-webview-watchd.py webview-watch.exe x11_tree x11_reparent; do
     install -m 755 "$SCRIPT_DIR/$f" "$BIN_DIR/$f"
 done
-# The icon comes from the user's own installation; it is not part of this repository.
-if [ -f "$REVIT_DIR/Revit.exe" ]; then
-    "$PYTHON" "$SCRIPT_DIR/extract-icon.py" "$REVIT_DIR/Revit.exe" IDI_APPICON_REVIT \
-        "$DATA_DIR/icons/hicolor/256x256/apps/revit-$RELEASE.png" || true
+[ -s "$ICON" ] && install -m 644 "$ICON" "$DATA_DIR/icons/hicolor/256x256/apps/revit-$RELEASE.png"
+# .rvt, .rfa and .rte files open in Revit from the file manager.
+mkdir -p "$DATA_DIR/mime/packages"
+if ! cmp -s "$SCRIPT_DIR/revit-on-linux-mime.xml" "$DATA_DIR/mime/packages/revit-linux.xml"; then
+    install -m 644 "$SCRIPT_DIR/revit-on-linux-mime.xml" "$DATA_DIR/mime/packages/revit-linux.xml"
+    command -v update-mime-database >/dev/null && update-mime-database "$DATA_DIR/mime" || true
 fi
 
 changed=0
@@ -249,7 +300,7 @@ Icon=revit-$RELEASE
 Terminal=false
 Categories=Graphics;Engineering;
 MimeType=application/x-revit-project;application/x-revit-family;application/x-revit-template;
-StartupWMClass=Revit.exe
+StartupWMClass=revit.exe
 StartupNotify=true
 EOF
 )"; then

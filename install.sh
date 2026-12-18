@@ -9,28 +9,33 @@
 #
 # Options:
 #   --media <DIR>       extracted Revit download (folder with Setup.exe, x64/, Content/)
-#   --prefix <DIR>      Wine prefix (default: ~/.wine-revit)
+#   --prefix <DIR>      Wine prefix (default: the saved one, else ~/.wine-revit)
 #   --content <LIST>    content packs to install (default: ENUM = English metric;
 #                       e.g. ENUI = English imperial; comma separated)
 #   --no-materials      skip the Autodesk material library (2.9 GB)
 #   --wine <PATH>       use an existing patched wine binary
 #   --build-wine        build the patched Wine runtime from source
 #   --wine-src <DIR>    Wine 12.0-rc1 source tree to patch and build (implies --build-wine)
+#   -y, --yes           accepted for scripts; the installer asks no questions
 #   -h, --help          show this help
 # ==============================================================================
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/revit-linux"
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/revit-linux/config"
 RUNTIME_DIR="$DATA_DIR/wine-revit"
 VENV_DIR="$DATA_DIR/revit-linux/venv"
 WINE_VERSION=wine-12.0-rc1
 
-# Pre-built runtime published by this repository's CI (empty: build from source).
-RUNTIME_URL=""
-RUNTIME_SHA256=""
+# The Wine runtime this version of the installer comes with, built from patches/
+# by .github/workflows/build-wine.yml and published as a release asset. With no
+# release URL the runtime is built from source.
+WINE_RELEASE_URL=""
+WINE_RELEASE_SHA256=""
 
-PREFIX="$HOME/.wine-revit"
+PREFIX=""
 MEDIA=""
 CONTENT="ENUM"
 NO_MATERIALS=0
@@ -38,8 +43,9 @@ WINE_BIN=""
 BUILD_WINE=0
 WINE_SRC=""
 
-BOLD='\033[1m' RED='\033[0;31m' GREEN='\033[0;32m' BLUE='\033[0;34m' NC='\033[0m'
+BOLD='\033[1m' RED='\033[0;31m' GREEN='\033[0;32m' YELLOW='\033[0;33m' BLUE='\033[0;34m' NC='\033[0m'
 step() { echo -e "\n${BOLD}${BLUE}==> $*${NC}"; }
+warn() { echo -e "${YELLOW}warning: $*${NC}" >&2; }
 fail() { echo -e "${RED}error: $*${NC}" >&2; exit 1; }
 
 while [[ $# -gt 0 ]]; do
@@ -51,10 +57,19 @@ while [[ $# -gt 0 ]]; do
         --wine) WINE_BIN="$2"; shift 2 ;;
         --build-wine) BUILD_WINE=1; shift ;;
         --wine-src) WINE_SRC="$2"; BUILD_WINE=1; shift 2 ;;
-        -h|--help) sed -n '5,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -y|--yes) shift ;;
+        -h|--help) sed -n '5,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "unknown option: $1 (see --help)" ;;
     esac
 done
+# Without --prefix: the prefix this setup already uses, so that an update or a
+# repair never starts a second one.
+if [ -z "$PREFIX" ]; then
+    [ -f "$CONFIG_FILE" ] && PREFIX="$(sed -n 's/^REVIT_PREFIX="\(.*\)"$/\1/p' "$CONFIG_FILE" | tail -1)"
+    # in the Flatpak, the app's own data folder (~/.var/app/<id>/data)
+    if [ -z "$PREFIX" ] && [ -n "${FLATPAK_ID:-}" ]; then PREFIX="$DATA_DIR/prefix"; fi
+    PREFIX="${PREFIX:-$HOME/.wine-revit}"
+fi
 PREFIX="$(readlink -m "$PREFIX")"
 [ -z "$MEDIA" ] || [ -f "$MEDIA/x64/RCPCOM/RCPCOM.adix" ] ||
     fail "$MEDIA does not look like an extracted Revit download (x64/RCPCOM/RCPCOM.adix missing)"
@@ -65,27 +80,55 @@ patchset_id() {
 }
 
 # ------------------------------------------------------------------------------
-step "Checking requirements"
-for tool in curl python3 cabextract tar; do
+step "[Step 1/4] Checking requirements"
+for tool in curl python3 cabextract tar xz sha256sum; do
     command -v "$tool" >/dev/null || fail "'$tool' is required; install it with your package manager"
 done
 if ! { command -v vulkaninfo >/dev/null && vulkaninfo --summary >/dev/null 2>&1; } &&
    ! ldconfig -p 2>/dev/null | grep -q libvulkan.so.1; then
-    fail "no Vulkan driver found; Revit's viewport needs Vulkan (DXVK)"
+    warn "no Vulkan driver found; Revit's viewport needs Vulkan (DXVK)"
 fi
-if [ ! -x "$VENV_DIR/bin/python" ] || ! "$VENV_DIR/bin/python" -c 'import regipy, pefile' 2>/dev/null; then
+if [ -n "$MEDIA" ]; then
+    mkdir -p "$(dirname "$PREFIX")"
+    free_gb=$(( $(df -Pk "$(dirname "$PREFIX")" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
+    [ "$free_gb" -ge 25 ] || warn "$free_gb GB free next to $PREFIX; Revit needs about 25 GB"
+fi
+# The installer's tools read registry hives and Windows executables. The Flatpak
+# ships those modules; elsewhere they go into a private virtual environment.
+if ! python3 -c 'import regipy, pefile' 2>/dev/null &&
+   { [ ! -x "$VENV_DIR/bin/python" ] || ! "$VENV_DIR/bin/python" -c 'import regipy, pefile' 2>/dev/null; }; then
     echo "Creating Python environment for the installer tools"
     python3 -m venv "$VENV_DIR"
     "$VENV_DIR/bin/pip" install --quiet regipy pefile
 fi
+PYTHON=python3
+python3 -c 'import regipy, pefile' 2>/dev/null || PYTHON="$VENV_DIR/bin/python"
 
 # ------------------------------------------------------------------------------
+# The installed runtime records where it came from: the checksum of the release
+# archive it was extracted from, or "local-build <patch set>" for a runtime built
+# here. A release runtime is replaced by the one this installer comes with; a
+# local build is kept until the patch set changes.
+RUNTIME_STAMP="$RUNTIME_DIR/.revit-linux-runtime"
+runtime_is_current() {
+    local stamp
+    [ -x "$RUNTIME_DIR/bin/wine" ] || return 1
+    stamp="$(cat "$RUNTIME_STAMP" 2>/dev/null || true)"
+    if [ -n "$WINE_RELEASE_SHA256" ] && [ "$stamp" = "$WINE_RELEASE_SHA256" ]; then
+        return 0
+    fi
+    [ "$stamp" = "local-build $(patchset_id)" ] && return 0
+    # runtimes built before the stamp existed record only their patch set
+    [ -z "$stamp" ] && [ "$(cat "$RUNTIME_DIR/.revit-linux-patchset" 2>/dev/null)" = "$(patchset_id)" ]
+}
+
 build_runtime() {
     local src="${WINE_SRC:-$REPO_DIR/wine-src}" build="$REPO_DIR/build-wine" jobs cc=()
     local src_stamp="$src/.revit-linux-patchset" id
+    [ -z "${FLATPAK_ID:-}" ] || fail "the Flatpak can't build Wine; it uses the runtime of a release"
     id="$(patchset_id)"
     jobs="$(nproc)"
-    step "Building the patched Wine runtime ($jobs jobs)"
+    echo "Building the patched Wine runtime ($jobs jobs)"
     # A source tree of another Wine version (an older revit-linux) can't take
     # this patch set: the installer's own clone is replaced, --wine-src is not.
     if [ -d "$src" ] && [ "$(cat "$src/VERSION" 2>/dev/null)" != "Wine version ${WINE_VERSION#wine-}" ]; then
@@ -135,50 +178,77 @@ build_runtime() {
         rm -rf "$RUNTIME_DIR"
         make install > install.log
     )
+    echo "$id" > "$RUNTIME_DIR/.revit-linux-patchset"
+    echo "local-build $id" > "$RUNTIME_STAMP"
 }
 
 download_runtime() {
-    local tarball="${XDG_CACHE_HOME:-$HOME/.cache}/revit-linux/wine-revit.tar.xz"
-    step "Downloading the patched Wine runtime"
-    mkdir -p "$(dirname "$tarball")"
-    curl -fL --progress-bar -o "$tarball.part" "$RUNTIME_URL" || return 1
-    echo "$RUNTIME_SHA256  $tarball.part" | sha256sum -c --status || { rm -f "$tarball.part"; fail "runtime checksum mismatch"; }
-    mv -f "$tarball.part" "$tarball"
-    rm -rf "$RUNTIME_DIR" && mkdir -p "$RUNTIME_DIR"
-    tar -xf "$tarball" -C "$RUNTIME_DIR"
+    local tarball="$CACHE_DIR/${WINE_RELEASE_URL##*/}" new="$RUNTIME_DIR.new.$$"
+    mkdir -p "$CACHE_DIR"
+    if [ -f "$tarball" ] && ! echo "$WINE_RELEASE_SHA256  $tarball" | sha256sum -c --status; then
+        rm -f "$tarball"
+    fi
+    if [ ! -f "$tarball" ]; then
+        echo "Downloading the patched Wine runtime"
+        curl -fL --retry 3 --retry-delay 5 --retry-all-errors --progress-bar \
+            -o "$tarball.part" "$WINE_RELEASE_URL" || { rm -f "$tarball.part"; return 1; }
+        if ! echo "$WINE_RELEASE_SHA256  $tarball.part" | sha256sum -c --status; then
+            rm -f "$tarball.part"
+            fail "the downloaded Wine runtime does not match its checksum"
+        fi
+        mv -f "$tarball.part" "$tarball"
+    else
+        echo "Using the downloaded Wine runtime in $tarball"
+    fi
+    # Extracted next to the runtime and swapped in: a failed extraction leaves the
+    # installed runtime as it was.
+    rm -rf "$new" && mkdir -p "$new"
+    tar -xf "$tarball" -C "$new" || { rm -rf "$new"; fail "could not extract $tarball"; }
+    echo "$WINE_RELEASE_SHA256" > "$new/.revit-linux-runtime"
+    rm -rf "$RUNTIME_DIR"
+    mv "$new" "$RUNTIME_DIR"
 }
 
+step "[Step 2/4] Wine runtime"
 if [ -n "$WINE_BIN" ]; then
     [ -x "$WINE_BIN" ] || fail "$WINE_BIN is not executable"
 else
     WINE_BIN="$RUNTIME_DIR/bin/wine"
-    stamp="$RUNTIME_DIR/.revit-linux-patchset"
-    if [ "$BUILD_WINE" -eq 1 ] || [ "$(cat "$stamp" 2>/dev/null)" != "$(patchset_id)" ]; then
-        if [ "$BUILD_WINE" -eq 0 ] && [ -n "$RUNTIME_URL" ] && download_runtime; then :; else build_runtime; fi
-        patchset_id > "$stamp"
+    if [ "$BUILD_WINE" -eq 1 ]; then
+        build_runtime
+    elif runtime_is_current; then
+        echo "Using the installed runtime"
+    elif [ -n "$WINE_RELEASE_URL" ]; then
+        download_runtime || fail "could not download $WINE_RELEASE_URL"
     else
-        step "Using the installed Wine runtime ($("$WINE_BIN" --version))"
+        build_runtime
     fi
 fi
+"$WINE_BIN" --version >/dev/null 2>&1 || fail "$WINE_BIN does not run"
+echo "Wine: $("$WINE_BIN" --version) ($WINE_BIN)"
 
 # ------------------------------------------------------------------------------
-step "Preparing the Wine prefix"
+step "[Step 3/4] Preparing the Wine prefix"
 "$REPO_DIR/tools/deploy-revit.sh" --prefix "$PREFIX" --wine "$WINE_BIN"
 
 if [ -n "$MEDIA" ]; then
-    step "Installing Revit from $MEDIA"
+    step "[Step 4/4] Installing Revit from $MEDIA"
     args=(--media "$MEDIA" --prefix "$PREFIX" --wine "$WINE_BIN" --content "$CONTENT")
     [ "$NO_MATERIALS" -eq 1 ] && args+=(--no-materials)
-    "$VENV_DIR/bin/python" "$REPO_DIR/tools/install-revit-media.py" "${args[@]}"
+    "$PYTHON" "$REPO_DIR/tools/install-revit-media.py" "${args[@]}"
     step "Applying post-install configuration"
     "$REPO_DIR/tools/deploy-revit.sh" --prefix "$PREFIX" --wine "$WINE_BIN"
 fi
 
 echo -e "\n${BOLD}${GREEN}Done.${NC}"
 echo "  Prefix : $PREFIX"
-echo "  Wine   : $WINE_BIN ($("$WINE_BIN" --version))"
+echo "  Wine   : $WINE_BIN"
 if [ -f "$PREFIX/drive_c/Program Files/Autodesk/Revit 2027/Revit.exe" ]; then
-    echo "  Launch : revit-2027 (or 'Autodesk Revit 2027' in your application menu)"
+    if [ -n "${FLATPAK_ID:-}" ]; then
+        echo "  Launch : 'Revit 2027' in your application menu, or Open Revit in Revit on Linux"
+    else
+        echo "  Launch : revit-2027 (or 'Autodesk Revit 2027' in your application menu)"
+    fi
     echo "  On first start, sign in with your Autodesk account."
 else
     echo "  Revit is not installed yet: re-run with --media <extracted Revit download>."

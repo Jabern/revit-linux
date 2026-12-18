@@ -12,5 +12,14 @@ REVIT_WINE="${REVIT_WINE:-$HOME/.local/share/wine-revit/bin/wine}"
 IDM="$REVIT_PREFIX/drive_c/Program Files/Autodesk/AdskIdentityManager/Current/AdskIdentityManager.exe"
 [ -f "$IDM" ] || { echo "error: Autodesk Identity Manager not found in $REVIT_PREFIX" >&2; exit 1; }
 
+# In the Flatpak, Revit runs in another sandbox instance, whose wineserver refuses
+# processes from this one: hand the link to that instance (tools/revit-broker.py).
+SELF="$(readlink -f "$0")"
+BROKER="$(dirname "$SELF")/revit-broker.py"
+if [ -n "${FLATPAK_ID:-}" ] && [ -z "${REVIT_BROKER_CHILD:-}" ] && [ -f "$BROKER" ]; then
+    rc=0; python3 "$BROKER" run "$REVIT_PREFIX" -- "$SELF" "$@" || rc=$?
+    [ "$rc" -eq 3 ] || exit "$rc"
+fi
+
 export WINEPREFIX="$REVIT_PREFIX" WINEDEBUG=-all
 exec "$REVIT_WINE" "C:\\Program Files\\Autodesk\\AdskIdentityManager\\Current\\AdskIdentityManager.exe" "$1"

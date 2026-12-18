@@ -1,0 +1,31 @@
+#!/bin/bash
+# revit-open-url: opens a web link from Revit (Autodesk sign-in, help pages) in
+# the desktop's browser. Wine's winebrowser runs it, set up by deploy-revit.sh.
+#
+# The launcher preloads jemalloc into Wine. A browser started from Wine inherits
+# that, and Firefox, which has its own allocator, crashes with it. Give the browser
+# the environment the launcher started with.
+if [ -n "${REVIT_ORIG_LD_PRELOAD+set}" ]; then
+    if [ -n "$REVIT_ORIG_LD_PRELOAD" ]; then
+        export LD_PRELOAD="$REVIT_ORIG_LD_PRELOAD"
+    else
+        unset LD_PRELOAD
+    fi
+    unset REVIT_ORIG_LD_PRELOAD
+elif [ -n "${LD_PRELOAD:-}" ]; then
+    # Started by an older launcher: drop only the jemalloc it added.
+    keep=()
+    IFS=': ' read -r -a libs <<< "$LD_PRELOAD"
+    for lib in "${libs[@]}"; do
+        [[ "$lib" == */libjemalloc.so.2 ]] || keep+=("$lib")
+    done
+    if [ ${#keep[@]} -gt 0 ]; then
+        LD_PRELOAD="$(IFS=:; echo "${keep[*]}")"; export LD_PRELOAD
+    else
+        unset LD_PRELOAD
+    fi
+fi
+unset WINEPREFIX WINEDEBUG WINEDLLOVERRIDES WINENTSYNC WINE_DISABLE_CLIP_CURSOR \
+    DXVK_CONFIG_FILE DXVK_LOG_LEVEL DXVK_STATE_CACHE DXVK_STATE_CACHE_PATH
+
+exec xdg-open "$@"

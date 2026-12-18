@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-revit-project">
+    <comment>Revit project</comment>
+    <glob pattern="*.rvt"/>
+  </mime-type>
+  <mime-type type="application/x-revit-family">
+    <comment>Revit family</comment>
+    <glob pattern="*.rfa"/>
+  </mime-type>
+  <mime-type type="application/x-revit-template">
+    <comment>Revit project template</comment>
+    <glob pattern="*.rte"/>
+  </mime-type>
+</mime-info>

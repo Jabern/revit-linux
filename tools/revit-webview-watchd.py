@@ -9,8 +9,8 @@ attach that tools/revit-webview-fix.py performs manually — but continuous:
 new surfaces (Revit Home, Project Browser, Account Details and any other
 webview dialog) are attached within ~0.5 second of appearing.
 
-The launcher (revit-2027.sh) starts this automatically; it stops with the
-prefix (`--stop` / launcher exit). Manual use:
+Wine 12 no longer needs it: the launcher starts it only with
+REVIT_WEBVIEW_WATCH=1, and it stops with the prefix (`--stop`). Manual use:
 
     tools/revit-webview-watchd.py &          # start
     pkill -f revit-webview-watchd            # stop
