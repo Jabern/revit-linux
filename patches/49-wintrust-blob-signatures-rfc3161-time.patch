@@ -1,0 +1,154 @@
+diff --git a/dlls/wintrust/softpub.c b/dlls/wintrust/softpub.c
+--- a/dlls/wintrust/softpub.c
++++ b/dlls/wintrust/softpub.c
+@@ -18,6 +18,8 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ #include "windef.h"
+ #include "winbase.h"
+@@ -556,6 +558,43 @@
+     return err;
+ }
+ 
++/* A signature passed as a memory blob, as the MSIX/AppX packaging library does
++ * with a package's AppxSignature.p7x (gSubject {5598cff1-68db-4340-b57f-1cacf88c9a51}).
++ * A p7x is "PKCX" followed by a PKCS #7 SignedData; any other blob is taken to be
++ * the PKCS #7 message itself.  Only the signature is checked: the blob carries no
++ * content to hash, and the caller checks the package's digests itself. */
++static DWORD SOFTPUB_LoadBlobMessage(CRYPT_PROVIDER_DATA *data)
++{
++    const WINTRUST_BLOB_INFO *blob = data->pWintrustData->pBlob;
++    const BYTE *msg;
++    DWORD size, err;
++
++    if (!blob || !WVT_IS_CBSTRUCT_GT_MEMBEROFFSET(WINTRUST_BLOB_INFO, blob->cbStruct, pbMemObject) ||
++        !blob->pbMemObject || !blob->cbMemObject)
++        return ERROR_INVALID_PARAMETER;
++
++    data->pPDSip->gSubject = blob->gSubject;
++    msg = blob->pbMemObject;
++    size = blob->cbMemObject;
++    if (size > 4 && !memcmp(msg, "PKCX", 4))
++    {
++        msg += 4;
++        size -= 4;
++    }
++
++    data->dwEncoding = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
++    data->hMsg = CryptMsgOpenToDecode(data->dwEncoding, 0, 0, data->hProv, NULL, NULL);
++    if (!data->hMsg)
++        return GetLastError();
++    if (!CryptMsgUpdate(data->hMsg, msg, size, TRUE))
++        return TRUST_E_NOSIGNATURE;
++    if ((err = SOFTPUB_CreateStoreFromMessage(data)))
++        return err;
++    err = SOFTPUB_DecodeInnerContent(data);
++    TRACE("returning %ld\n", err);
++    return err;
++}
++
+ static DWORD SOFTPUB_LoadCatalogMessage(CRYPT_PROVIDER_DATA *data)
+ {
+     DWORD err;
+@@ -615,6 +654,9 @@
+     case WTD_CHOICE_CATALOG:
+         err = SOFTPUB_LoadCatalogMessage(data);
+         break;
++    case WTD_CHOICE_BLOB:
++        err = SOFTPUB_LoadBlobMessage(data);
++        break;
+     default:
+         FIXME("unimplemented for %ld\n", data->pWintrustData->dwUnionChoice);
+         err = ERROR_INVALID_PARAMETER;
+@@ -686,6 +728,71 @@
+     return foundTimeStamp;
+ }
+ 
++/* Reads one DER tag and length at *p; returns the content length, or -1. */
++static int der_header(const BYTE **p, const BYTE *end, BYTE *tag)
++{
++    DWORD len, n;
++
++    if (end - *p < 2) return -1;
++    *tag = *(*p)++;
++    len = *(*p)++;
++    if (len & 0x80)
++    {
++        n = len & 0x7f;
++        if (!n || n > 3 || end - *p < n) return -1;
++        for (len = 0; n; n--) len = (len << 8) | *(*p)++;
++    }
++    if (len > end - *p) return -1;
++    return len;
++}
++
++/* An RFC 3161 timestamp (unauthenticated attribute 1.3.6.1.4.1.311.3.3.1) is a
++ * SignedData whose content is a TSTInfo:
++ *   SEQUENCE { version INTEGER, policy OID, messageImprint SEQUENCE,
++ *              serialNumber INTEGER, genTime GeneralizedTime, ... }
++ * FIXME: the timestamp's own signature is not verified, as for the
++ * legacy countersignature below. */
++static BOOL WINTRUST_GetTimeFromRFC3161(const CRYPT_ATTR_BLOB *value, FILETIME *time)
++{
++    static const BYTE skip[] = { 0x02, 0x06, 0x30, 0x02 };
++    HCRYPTMSG msg;
++    BYTE *info = NULL, tag;
++    const BYTE *p, *end, *start;
++    DWORD size = 0, i;
++    int len;
++    BOOL ret = FALSE;
++
++    if (!(msg = CryptMsgOpenToDecode(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, 0, 0, NULL, NULL)))
++        return FALSE;
++    if (CryptMsgUpdate(msg, value->pbData, value->cbData, TRUE) &&
++        CryptMsgGetParam(msg, CMSG_CONTENT_PARAM, 0, NULL, &size) &&
++        (info = malloc(size)) &&
++        CryptMsgGetParam(msg, CMSG_CONTENT_PARAM, 0, info, &size))
++    {
++        p = info;
++        end = info + size;
++        if ((len = der_header(&p, end, &tag)) >= 0 && tag == 0x30)
++        {
++            end = p + len;
++            for (i = 0; i < ARRAY_SIZE(skip); i++)
++            {
++                if ((len = der_header(&p, end, &tag)) < 0 || tag != skip[i]) break;
++                p += len;
++            }
++            start = p;
++            if (i == ARRAY_SIZE(skip) && (len = der_header(&p, end, &tag)) >= 0 && tag == 0x18)
++            {
++                size = sizeof(FILETIME);
++                ret = CryptDecodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, X509_CHOICE_OF_TIME,
++                                          start, p + len - start, 0, NULL, time, &size);
++            }
++        }
++    }
++    free(info);
++    CryptMsgClose(msg);
++    return ret;
++}
++
+ static LPCSTR filetime_to_str(const FILETIME *time)
+ {
+     static char date[80];
+@@ -733,6 +840,15 @@
+                 }
+             }
+         }
++        else if (!strcmp(signerInfo->UnauthAttrs.rgAttr[i].pszObjId,
++         "1.3.6.1.4.1.311.3.3.1"))
++        {
++            const CRYPT_ATTRIBUTE *attr = &signerInfo->UnauthAttrs.rgAttr[i];
++            DWORD j;
++
++            for (j = 0; !foundTimeStamp && j < attr->cValue; j++)
++                foundTimeStamp = WINTRUST_GetTimeFromRFC3161(&attr->rgValue[j], &time);
++        }
+     }
+     if (!foundTimeStamp)
+     {

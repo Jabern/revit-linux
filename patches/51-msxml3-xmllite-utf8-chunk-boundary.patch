@@ -1,0 +1,57 @@
+diff --git a/dlls/msxml3/saxreader.c b/dlls/msxml3/saxreader.c
+--- a/dlls/msxml3/saxreader.c
++++ b/dlls/msxml3/saxreader.c
+@@ -842,11 +842,20 @@
+     {
+         if (buffer->code_page == CP_UTF8)
+         {
+-            /* Incomplete single byte char, look for a start byte of multibyte char. */
+-            if (raw->data[size-1] & 0x80)
++            /* Keep back a multibyte char that is not complete yet. */
++            if (size > raw->cur && (raw->data[size-1] & 0x80))
+             {
+-                while (--size && !(raw->data[size] & 0xc0))
+-                    ;
++                size_t start = size - 1;
++                unsigned char lead;
++
++                while (start > raw->cur && (raw->data[start] & 0xc0) == 0x80)
++                    --start;
++                lead = raw->data[start];
++                if (lead >= 0xc0)
++                {
++                    size_t len = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
++                    if (size - start < len) size = start;
++                }
+             }
+         }
+         else if (is_mb_codepage(buffer->code_page))
+diff --git a/dlls/xmllite/reader.c b/dlls/xmllite/reader.c
+--- a/dlls/xmllite/reader.c
++++ b/dlls/xmllite/reader.c
+@@ -927,16 +927,21 @@
+ static int readerinput_get_utf8_convlen(xmlreaderinput *readerinput)
+ {
+     encoded_buffer *buffer = &readerinput->buffer->encoded;
+-    int len = buffer->written;
++    int len = buffer->written, start;
++    unsigned char lead;
+ 
+     assert(len);
+ 
+     /* complete single byte char */
+     if (!(buffer->data[len-1] & 0x80)) return len;
+ 
+-    /* find start byte of multibyte char */
+-    while (--len && !(buffer->data[len] & 0xc0))
+-        ;
++    /* find start byte of the last multibyte char, keep it back if it is not complete */
++    start = len - 1;
++    while (start > 0 && (buffer->data[start] & 0xc0) == 0x80)
++        --start;
++    lead = buffer->data[start];
++    if (lead >= 0xc0 && len - start < (lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2))
++        return start;
+ 
+     return len;
+ }

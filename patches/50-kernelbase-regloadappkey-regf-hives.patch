@@ -1,0 +1,309 @@
+diff --git a/dlls/kernelbase/registry.c b/dlls/kernelbase/registry.c
+--- a/dlls/kernelbase/registry.c
++++ b/dlls/kernelbase/registry.c
+@@ -3206,19 +3206,284 @@
+ }
+ 
+ 
++/* RegLoadAppKey loads a registry hive file (the Windows "regf" format) as a
++ * private key that only the caller can reach.  The wineserver cannot load regf
++ * hives, so the hive is read here and copied into a volatile key under
++ * HKCU\Software\Wine\AppKeys, and that key is returned.
++ * FIXME: changes made through the key are not written back to the file, and the
++ * copy stays until the wineserver exits. */
++
++struct regf_hive
++{
++    const BYTE *data;
++    DWORD       size;
++};
++
++#define REGF_CELLS        0x1000
++#define REGF_MAX_DEPTH    512
++#define REGF_BIG_DATA_MAX 16344
++
++static const BYTE *regf_cell( const struct regf_hive *hive, DWORD offset, DWORD *len )
++{
++    INT size;
++
++    if (offset == 0xffffffff || offset >= hive->size - REGF_CELLS || offset & 7) return NULL;
++    offset += REGF_CELLS;
++    if (hive->size - offset < 4) return NULL;
++    size = *(const INT *)(hive->data + offset);
++    if (size >= 0) return NULL;  /* free cell */
++    size = -size;
++    if (size < 4 || (DWORD)size > hive->size - offset) return NULL;
++    *len = size - 4;
++    return hive->data + offset + 4;
++}
++
++static WORD regf_word( const BYTE *p ) { return p[0] | (p[1] << 8); }
++static DWORD regf_dword( const BYTE *p ) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((DWORD)p[3] << 24); }
++
++/* Returns a key or value name as a null-terminated string, or NULL. */
++static WCHAR *regf_name( const BYTE *name, DWORD len, BOOL ascii )
++{
++    WCHAR *ret;
++    DWORD i, count = ascii ? len : len / sizeof(WCHAR);
++
++    if (!(ret = HeapAlloc( GetProcessHeap(), 0, (count + 1) * sizeof(WCHAR) ))) return NULL;
++    for (i = 0; i < count; i++)
++        ret[i] = ascii ? name[i] : regf_word( name + 2 * i );
++    ret[count] = 0;
++    return ret;
++}
++
++/* Returns a value's data in a buffer allocated with malloc, or NULL if it is
++ * empty or cannot be read; *len is set to its size. */
++static BYTE *regf_value_data( const struct regf_hive *hive, const BYTE *vk, DWORD *len, BOOL *ok )
++{
++    DWORD size = regf_dword( vk + 0x04 ), offset = regf_dword( vk + 0x08 ), cell_len, list_len, i, count, done;
++    const BYTE *cell, *list, *segment;
++    BYTE *ret;
++
++    *ok = TRUE;
++    *len = 0;
++    if (size & 0x80000000)  /* data stored in the offset field */
++    {
++        size &= 0x7fffffff;
++        if (size > 4) size = 4;
++        if (!size) return NULL;
++        if (!(ret = HeapAlloc( GetProcessHeap(), 0, size ))) return NULL;
++        memcpy( ret, vk + 0x08, size );
++        *len = size;
++        return ret;
++    }
++    if (!size) return NULL;
++    if (!(cell = regf_cell( hive, offset, &cell_len ))) goto fail;
++    if (size > REGF_BIG_DATA_MAX && cell_len >= 8 && cell[0] == 'd' && cell[1] == 'b')
++    {
++        count = regf_word( cell + 2 );
++        if (!(list = regf_cell( hive, regf_dword( cell + 4 ), &list_len )) || list_len < count * 4) goto fail;
++        if (!(ret = HeapAlloc( GetProcessHeap(), 0, size ))) return NULL;
++        for (i = done = 0; i < count && done < size; i++)
++        {
++            DWORD part;
++
++            if (!(segment = regf_cell( hive, regf_dword( list + 4 * i ), &cell_len )))
++            {
++                HeapFree( GetProcessHeap(), 0, ret );
++                goto fail;
++            }
++            part = min( min( cell_len, REGF_BIG_DATA_MAX ), size - done );
++            memcpy( ret + done, segment, part );
++            done += part;
++        }
++        if (done < size)
++        {
++            HeapFree( GetProcessHeap(), 0, ret );
++            goto fail;
++        }
++        *len = size;
++        return ret;
++    }
++    if (size > cell_len) goto fail;
++    if (!(ret = HeapAlloc( GetProcessHeap(), 0, size ))) return NULL;
++    memcpy( ret, cell, size );
++    *len = size;
++    return ret;
++
++fail:
++    *ok = FALSE;
++    return NULL;
++}
++
++static LSTATUS regf_copy_key( const struct regf_hive *hive, DWORD offset, HKEY dest, int depth );
++
++/* Copies the subkeys in a subkey list ("lf", "lh", "li" or an "ri" list of lists). */
++static LSTATUS regf_copy_subkeys( const struct regf_hive *hive, DWORD offset, HKEY dest, int depth )
++{
++    const BYTE *list;
++    DWORD len, count, i, step;
++    LSTATUS ret;
++
++    if (!(list = regf_cell( hive, offset, &len )) || len < 4) return ERROR_BADDB;
++    count = regf_word( list + 2 );
++    if (list[0] == 'l' && (list[1] == 'f' || list[1] == 'h')) step = 8;
++    else if ((list[0] == 'l' || list[0] == 'r') && list[1] == 'i') step = 4;
++    else return ERROR_BADDB;
++    if (len < 4 + count * step) return ERROR_BADDB;
++
++    for (i = 0; i < count; i++)
++    {
++        DWORD child = regf_dword( list + 4 + i * step );
++
++        if (list[0] == 'r') ret = regf_copy_subkeys( hive, child, dest, depth + 1 );
++        else ret = regf_copy_key( hive, child, dest, depth + 1 );
++        if (ret) return ret;
++    }
++    return ERROR_SUCCESS;
++}
++
++/* Copies the key record ("nk") at offset, with its values and subkeys, as a
++ * subkey of dest; the root key's contents go into dest itself (depth 0). */
++static LSTATUS regf_copy_key( const struct regf_hive *hive, DWORD offset, HKEY dest, int depth )
++{
++    const BYTE *nk, *list, *vk;
++    DWORD len, list_len, vk_len, name_len, i, count, data_len;
++    HKEY key = dest;
++    WCHAR *name;
++    BYTE *data;
++    BOOL ok;
++    LSTATUS ret = ERROR_SUCCESS;
++
++    if (depth > REGF_MAX_DEPTH) return ERROR_BADDB;
++    if (!(nk = regf_cell( hive, offset, &len )) || len < 0x4c || nk[0] != 'n' || nk[1] != 'k')
++        return ERROR_BADDB;
++
++    if (depth)
++    {
++        name_len = regf_word( nk + 0x48 );
++        if (len < 0x4c + name_len) return ERROR_BADDB;
++        if (!(name = regf_name( nk + 0x4c, name_len, regf_word( nk + 0x02 ) & 0x20 ))) return ERROR_OUTOFMEMORY;
++        ret = RegCreateKeyExW( dest, name, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &key, NULL );
++        HeapFree( GetProcessHeap(), 0, name );
++        if (ret) return ret;
++    }
++
++    count = regf_dword( nk + 0x24 );
++    if (count)
++    {
++        if (!(list = regf_cell( hive, regf_dword( nk + 0x28 ), &list_len )) || list_len / 4 < count)
++        {
++            ret = ERROR_BADDB;
++            goto done;
++        }
++        for (i = 0; i < count; i++)
++        {
++            if (!(vk = regf_cell( hive, regf_dword( list + 4 * i ), &vk_len )) || vk_len < 0x14 ||
++                vk[0] != 'v' || vk[1] != 'k')
++            {
++                ret = ERROR_BADDB;
++                goto done;
++            }
++            name_len = regf_word( vk + 0x02 );
++            if (vk_len < 0x14 + name_len)
++            {
++                ret = ERROR_BADDB;
++                goto done;
++            }
++            if (!(name = regf_name( vk + 0x14, name_len, regf_word( vk + 0x10 ) & 1 )))
++            {
++                ret = ERROR_OUTOFMEMORY;
++                goto done;
++            }
++            data = regf_value_data( hive, vk, &data_len, &ok );
++            if (!ok) ret = ERROR_BADDB;
++            else ret = RegSetValueExW( key, name_len ? name : NULL, 0, regf_dword( vk + 0x0c ), data, data_len );
++            HeapFree( GetProcessHeap(), 0, data );
++            HeapFree( GetProcessHeap(), 0, name );
++            if (ret) goto done;
++        }
++    }
++
++    if (regf_dword( nk + 0x14 ))
++        ret = regf_copy_subkeys( hive, regf_dword( nk + 0x1c ), key, depth );
++
++done:
++    if (key != dest) RegCloseKey( key );
++    return ret;
++}
++
++static LSTATUS load_app_key( const WCHAR *file, HKEY *result, REGSAM sam )
++{
++    static LONG counter;
++    struct regf_hive hive;
++    LARGE_INTEGER file_size;
++    HANDLE handle, mapping;
++    HKEY parent, key;
++    WCHAR name[32];
++    DWORD root;
++    LSTATUS ret;
++
++    handle = CreateFileW( file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
++                          OPEN_EXISTING, 0, NULL );
++    if (handle == INVALID_HANDLE_VALUE) return GetLastError();
++    if (!GetFileSizeEx( handle, &file_size ) || file_size.QuadPart < REGF_CELLS + 32 ||
++        file_size.QuadPart > 0x40000000)
++    {
++        CloseHandle( handle );
++        return ERROR_BADDB;
++    }
++    mapping = CreateFileMappingW( handle, NULL, PAGE_READONLY, 0, 0, NULL );
++    CloseHandle( handle );
++    if (!mapping) return GetLastError();
++    hive.data = MapViewOfFile( mapping, FILE_MAP_READ, 0, 0, 0 );
++    CloseHandle( mapping );
++    if (!hive.data) return GetLastError();
++    hive.size = file_size.LowPart;
++
++    ret = ERROR_BADDB;
++    if (memcmp( hive.data, "regf", 4 )) goto done;
++    root = regf_dword( hive.data + 0x24 );
++
++    if ((ret = RegCreateKeyExW( HKEY_CURRENT_USER, L"Software\\Wine\\AppKeys", 0, NULL, REG_OPTION_VOLATILE,
++                                KEY_ALL_ACCESS, NULL, &parent, NULL )))
++        goto done;
++    swprintf( name, ARRAY_SIZE(name), L"%04lx-%lu", GetCurrentProcessId(), InterlockedIncrement( &counter ) );
++    RegDeleteTreeW( parent, name );
++    ret = RegCreateKeyExW( parent, name, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &key, NULL );
++    if (!ret)
++    {
++        ret = regf_copy_key( &hive, root, key, 0 );
++        RegCloseKey( key );
++        if (!ret) ret = RegOpenKeyExW( parent, name, 0, sam, result );
++        else RegDeleteTreeW( parent, name );
++    }
++    RegCloseKey( parent );
++
++done:
++    UnmapViewOfFile( hive.data );
++    TRACE( "%s -> %ld\n", debugstr_w(file), ret );
++    return ret;
++}
++
+ /******************************************************************************
+  * RegLoadAppKeyA (kernelbase.@)
+  *
+  */
+ LSTATUS WINAPI RegLoadAppKeyA(const char *file, HKEY *result, REGSAM sam, DWORD options, DWORD reserved)
+ {
+-    FIXME("%s %p %lu %lu %lu: stub\n", wine_dbgstr_a(file), result, sam, options, reserved);
++    WCHAR *fileW;
++    LSTATUS ret;
++    DWORD len;
++
++    TRACE("%s %p %lu %lu %lu\n", wine_dbgstr_a(file), result, sam, options, reserved);
+ 
+-    if (!file || reserved)
++    if (!file || !result || reserved)
+         return ERROR_INVALID_PARAMETER;
+ 
+-    *result = (HKEY)0xdeadbeef;
+-    return ERROR_SUCCESS;
++    len = MultiByteToWideChar( CP_ACP, 0, file, -1, NULL, 0 );
++    if (!(fileW = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return ERROR_OUTOFMEMORY;
++    MultiByteToWideChar( CP_ACP, 0, file, -1, fileW, len );
++    ret = load_app_key( fileW, result, sam );
++    HeapFree( GetProcessHeap(), 0, fileW );
++    return ret;
+ }
+ 
+ /******************************************************************************
+@@ -3227,13 +3492,12 @@
+  */
+ LSTATUS WINAPI RegLoadAppKeyW(const WCHAR *file, HKEY *result, REGSAM sam, DWORD options, DWORD reserved)
+ {
+-    FIXME("%s %p %lu %lu %lu: stub\n", wine_dbgstr_w(file), result, sam, options, reserved);
++    TRACE("%s %p %lu %lu %lu\n", wine_dbgstr_w(file), result, sam, options, reserved);
+ 
+-    if (!file || reserved)
++    if (!file || !result || reserved)
+         return ERROR_INVALID_PARAMETER;
+ 
+-    *result = (HKEY)0xdeadbeef;
+-    return ERROR_SUCCESS;
++    return load_app_key( file, result, sam );
+ }
+ 
+ 

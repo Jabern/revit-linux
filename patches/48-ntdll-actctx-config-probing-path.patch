@@ -1,0 +1,110 @@
+diff --git a/dlls/ntdll/actctx.c b/dlls/ntdll/actctx.c
+--- a/dlls/ntdll/actctx.c
++++ b/dlls/ntdll/actctx.c
+@@ -3370,10 +3370,72 @@
+     return status;
+ }
+ 
++/* An application configuration file (<app>.exe.config, next to the application's
++ * manifest) can name more folders under the application folder in which to look
++ * for private assemblies:
++ *   <configuration><windows><assemblyBinding>
++ *     <probing privatePath="folder1;folder2"/>
++ * Autodesk's installer bootstrap keeps its assemblies in such a folder. Returns the
++ * attribute's value, or NULL. */
++static WCHAR *get_private_probing_path( struct actctx_loader *acl )
++{
++    const WCHAR *manifest = acl->actctx->assemblies->manifest.info;
++    UNICODE_STRING nameW;
++    IO_STATUS_BLOCK io;
++    HANDLE file;
++    WCHAR *path, *ret = NULL;
++    char *data = NULL, *p, *end, quote;
++    DWORD len, size = 0x10000, wlen;
++
++    if (!manifest) return NULL;
++    len = wcslen( manifest );
++    if (len > 9 && !wcsicmp( manifest + len - 9, L".manifest" )) len -= 9;
++    if (!(path = RtlAllocateHeap( GetProcessHeap(), 0, (len + 8) * sizeof(WCHAR) ))) return NULL;
++    memcpy( path, manifest, len * sizeof(WCHAR) );
++    wcscpy( path + len, L".config" );
++
++    if (RtlDosPathNameToNtPathName_U( path, &nameW, NULL, NULL ))
++    {
++        if (!open_nt_file( &file, &nameW ))
++        {
++            if ((data = RtlAllocateHeap( GetProcessHeap(), 0, size + 1 )) &&
++                !NtReadFile( file, 0, NULL, NULL, &io, data, size, NULL, NULL ))
++            {
++                data[io.Information] = 0;
++                if ((p = strstr( data, "<probing" )) && (p = strstr( p, "privatePath" )))
++                {
++                    p += 11;
++                    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
++                    if (*p++ == '=')
++                    {
++                        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
++                        quote = *p++;
++                        if ((quote == '"' || quote == '\'') && (end = strchr( p, quote )) && end > p)
++                        {
++                            RtlUTF8ToUnicodeN( NULL, 0, &wlen, p, end - p );
++                            if ((ret = RtlAllocateHeap( GetProcessHeap(), 0, wlen + sizeof(WCHAR) )))
++                            {
++                                RtlUTF8ToUnicodeN( ret, wlen, &wlen, p, end - p );
++                                ret[wlen / sizeof(WCHAR)] = 0;
++                            }
++                        }
++                    }
++                }
++            }
++            NtClose( file );
++        }
++        RtlFreeUnicodeString( &nameW );
++    }
++    RtlFreeHeap( GetProcessHeap(), 0, data );
++    RtlFreeHeap( GetProcessHeap(), 0, path );
++    if (ret) TRACE( "private probing path %s\n", debugstr_w(ret) );
++    return ret;
++}
++
+ static NTSTATUS lookup_assembly(struct actctx_loader* acl,
+                                 struct assembly_identity* ai)
+ {
+-    WCHAR *buffer, *p, *directory;
++    WCHAR *buffer, *p, *directory, *probing;
+     const WCHAR *lang = ai->language;
+     NTSTATUS status;
+     DWORD len, total;
+@@ -3424,6 +3486,32 @@
+ 
+         swprintf( p, total - (p - buffer), L"%s\\", ai->name );
+         status = open_manifest_file( acl, ai, lang, directory, buffer, total );
++        if (status != STATUS_SXS_ASSEMBLY_NOT_FOUND) goto done;
++    }
++
++    /* <dir>\name.dll ... <dir>\name\name.manifest for each folder of the
++     * application configuration file's probing privatePath */
++    if ((probing = get_private_probing_path( acl )))
++    {
++        WCHAR *folder = probing, *next, *probe;
++        DWORD probe_len = total + wcslen( probing ) + 2;
++
++        if ((probe = RtlAllocateHeap( GetProcessHeap(), 0, probe_len * sizeof(WCHAR) )))
++        {
++            for (; folder && status == STATUS_SXS_ASSEMBLY_NOT_FOUND; folder = next)
++            {
++                if ((next = wcschr( folder, ';' ))) *next++ = 0;
++                while (*folder == ' ') folder++;
++                if (!*folder) continue;
++                swprintf( probe, probe_len, L"%s%s\\", acl->actctx->appdir.info, folder );
++                status = open_manifest_file( acl, ai, lang, directory, probe, probe_len );
++                if (status != STATUS_SXS_ASSEMBLY_NOT_FOUND) break;
++                swprintf( probe, probe_len, L"%s%s\\%s\\", acl->actctx->appdir.info, folder, ai->name );
++                status = open_manifest_file( acl, ai, lang, directory, probe, probe_len );
++            }
++            RtlFreeHeap( GetProcessHeap(), 0, probe );
++        }
++        RtlFreeHeap( GetProcessHeap(), 0, probing );
+     }
+ 
+ done:

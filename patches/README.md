@@ -13,7 +13,7 @@ The series has two parts:
   Linux's
   [`docs/patches.md`](https://github.com/Jabern/rhino-linux/blob/main/docs/patches.md).
   The numbers are Rhino's; the gaps are Rhino patches Revit doesn't take.
-- **40-47: Revit only.** Fixes found while running Revit 2027, rebased onto
+- **40-53: Revit only.** Fixes found while running Revit 2027, rebased onto
   12.0-rc1 and the shared patches. The field notes in
   [`revit-2027-wine`](https://github.com/Jabern/revit-2027-wine/blob/main/docs/GUIDE.md)
   have the evidence for each.
@@ -51,6 +51,12 @@ The series has two parts:
 | `45-win32u-cross-process-cursor` | Cursor updates forwarded to the process that owns the cursor (WebView2). |
 | `46-ole32-revokedragdrop-other-process` | `RevokeDragDrop` on another process's window is refused instead of crashing Revit when Home loads. |
 | `47-ntdll-getprocaddress-without-loader-lock` | `GetProcAddress` finds a plain export without waiting for the loader lock when another thread holds it, as Windows does. Fixes a hang when a model opens: Revit's UI thread, inside native `msftedit`, waited for the loader lock while an exiting thread held it and waited for `msftedit`'s own lock. |
+| `48-ntdll-actctx-config-probing-path` | Assemblies found in the folders an application's `.exe.config` names (`<probing privatePath>`), as Windows does: the inner `Setup.exe` of Autodesk's web installer keeps its DLLs there. |
+| `49-wintrust-blob-signatures-rfc3161-time` | `WinVerifyTrust` on a signature passed as a memory block, and RFC 3161 timestamps: Autodesk's packages are signed by certificates that have since expired, and are valid by their timestamp. |
+| `50-kernelbase-regloadappkey-regf-hives` | `RegLoadAppKey` on the registry hive files inside Autodesk's packages, also while another process has them open. |
+| `51-msxml3-xmllite-utf8-chunk-boundary` | A UTF-8 character split across two reads of an XML file is kept whole (non-English names in package indexes). |
+| `52-winex11-native-child-windows` | X windows of child windows are clipped away, for drawing and for input, while they or an ancestor are hidden, and shown and hidden with them. That includes a child hidden while its parent was already hidden (only `WS_VISIBLE` changes, no `SWP_HIDEWINDOW`) and containers without an X window of their own. Without this, Revit's hidden Home page caught every click once a model was open. Win32 painting doesn't cover a window marked `__wine_x11_native_child`, and the toplevel keeps the Win32 focus when X focus moves into an embedded window (`NotifyInferior`), so typing reaches the Project Browser. For the native WebView2 (see the WebView2 hand-off), whose own winex11 patches create those windows; harmless without them. |
+| `53-ntdll-loader-lock-thread-exit` | A thread that exits while another thread runs thread-detach notifications no longer waits forever for the loader lock: after a second it exits without its own notifications. Also, like Windows, `GetModuleHandle` of a loaded DLL, forwarded exports, `RtlPcToFileHeader` and a `FreeLibrary` that isn't the last one don't wait for the loader lock. Fixes Revit staying in memory after closing with a model open: `TextEngine.dll`'s thread detach released a D3D11 device, and DXVK waited for its worker thread, whose own exit waited for the loader lock. |
 
 ## Moving to Wine 12.0-rc1
 
