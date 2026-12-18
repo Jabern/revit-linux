@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Revit on Linux
+GenericName=Revit setup and maintenance
+Comment=Install, update, repair or uninstall Autodesk Revit
+Exec=revit-on-linux
+Icon=io.github.jabern.RevitOnLinux
+Terminal=false
+Type=Application
+Categories=Utility;
+StartupNotify=true

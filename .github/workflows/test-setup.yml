@@ -1,0 +1,77 @@
+name: Test Setup
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'install.sh'
+      - 'patches/**'
+      - 'tools/**'
+      - 'tests/**'
+      - 'flatpak/**'
+      - '.github/workflows/test-setup.yml'
+  pull_request:
+    paths:
+      - 'install.sh'
+      - 'patches/**'
+      - 'tools/**'
+      - 'tests/**'
+      - 'flatpak/**'
+      - '.github/workflows/test-setup.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Scripts and patch series
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Check shell scripts
+        run: |
+          scripts="install.sh tools/deploy-revit.sh tools/revit tools/revit-signin-handler tools/revit-open-url tests/*.sh flatpak/*.sh"
+          bash -n $scripts
+          shellcheck --severity=error $scripts
+
+      - name: Check the Python tools compile
+        run: python3 -m py_compile tools/*.py
+
+      - name: Fetch a clean Wine 12.0-rc1 tree
+        run: git clone --depth 1 --branch wine-12.0-rc1 https://gitlab.winehq.org/wine/wine.git "$RUNNER_TEMP/wine"
+
+      - name: Scripts, desktop writer and patch series
+        run: ./tests/verify.sh "$RUNNER_TEMP/wine"
+
+  setup:
+    name: Fresh install with the release runtime
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cabextract xz-utils python3-venv
+
+      - name: Install into a fresh home folder and check the result
+        run: |
+          # Until install.sh names a release runtime, the runtime build
+          # (build-wine.yml) runs this test with the runtime it builds.
+          if ! grep -q '^WINE_RELEASE_URL="https://' install.sh; then
+            echo "::notice::install.sh has no release runtime yet; skipped"
+            exit 0
+          fi
+          tests/setup-test.sh

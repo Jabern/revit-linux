@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Autodesk sign-in for Revit
+Comment=Returns the browser's Autodesk sign-in to Revit
+Exec=revit-signin-handler %u
+Icon=io.github.jabern.RevitOnLinux
+Terminal=false
+Type=Application
+NoDisplay=true
+MimeType=x-scheme-handler/adskidmgr;x-scheme-handler/adsk.idmgr;

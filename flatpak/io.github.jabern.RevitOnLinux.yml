@@ -1,0 +1,82 @@
+# Flatpak build of the Revit on Linux app. Wine, the Revit prefix and Revit
+# itself all run inside the sandbox; the patched Wine runtime is downloaded
+# from this repository's releases into the app's data directory.
+id: io.github.jabern.RevitOnLinux
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: revit-on-linux
+finish-args:
+  - --share=ipc
+  - --share=network        # Wine runtime, DXVK and font downloads; Autodesk sign-in and licensing
+  - --socket=x11           # Wine's X11 driver (XWayland on Wayland desktops)
+  - --socket=wayland       # the setup app itself
+  - --socket=pulseaudio
+  - --socket=cups          # printers (Revit's Print dialog)
+  - --device=all           # GPU for Vulkan/DXVK
+  - --filesystem=home      # open and save projects anywhere, as in Windows
+  - --filesystem=host      # other drives too (/mnt, /media, /run/media): projects, the Revit
+                           # download, a prefix installed from a terminal
+  - --allow=multiarch      # WoW64 needs modify_ldt to run 32-bit installers
+  - --env=WINEDEBUG=-all
+modules:
+  - name: cabextract       # extracts Microsoft's core font installers
+    buildsystem: autotools
+    sources:
+      - type: archive
+        url: https://www.cabextract.org.uk/cabextract-1.11.tar.gz
+        sha256: b5546db1155e4c718ff3d4b278573604f30dd64c3c5bfd4657cd089b823a3ac6
+
+  - name: python-modules   # registry hives (regipy) and Windows executables (pefile)
+    buildsystem: simple
+    build-commands:
+      - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}"
+        --prefix=${FLATPAK_DEST} --no-build-isolation regipy pefile
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/aa/be/9863f8ffa987c4c8eb197ca77e7747926eb3ef761ff4f22d812311f7fbc6/regipy-6.5.0-py3-none-any.whl
+        sha256: 7b8a11ceb049d95a7e1e40193e5f7f5e29c737fb6de03fc188eaa981de95b959
+      - type: file
+        url: https://files.pythonhosted.org/packages/54/16/12b82f791c7f50ddec566873d5bdd245baa1491bac11d15ffb98aecc8f8b/pefile-2024.8.26-py3-none-any.whl
+        sha256: 76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f
+      - type: file
+        url: https://files.pythonhosted.org/packages/b2/fb/08b3f4bf05da99aba8ffea52a558758def16e8516bc75ca94ff73587e7d3/construct-2.10.70-py3-none-any.whl
+        sha256: c80be81ef595a1a821ec69dc16099550ed22197615f4320b57cc9ce2a672cb30
+      - type: file
+        url: https://files.pythonhosted.org/packages/32/9d/e074e9f1a0acd0804e3f9666d80bf981ff80bc7d91d6d83ca47f59747880/inflection-0.6.1-py3-none-any.whl
+        sha256: 5e42274ef4b166485d216e58972a06fd4e99bfcc6b4de24ae3ae00d7b0b033c3
+      - type: file
+        url: https://files.pythonhosted.org/packages/b6/25/564f3fc5b70c1398d706c51f2b1470d0ea0b1b2f96fee67877b6f5bdf3b6/pytz-2026.6-py2.py3-none-any.whl
+        sha256: 7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3
+
+  - name: revit-on-linux
+    buildsystem: simple
+    build-commands:
+      - install -d /app/share/revit-on-linux
+      - cp -a install.sh patches tools /app/share/revit-on-linux/
+      - install -Dm755 flatpak/revit-on-linux.sh /app/bin/revit-on-linux
+      - ln -s ../share/revit-on-linux/tools/revit /app/bin/revit-2027
+      - ln -s ../share/revit-on-linux/tools/revit-signin-handler /app/bin/revit-signin-handler
+      - ln -s ../share/revit-on-linux/tools/revit-open-url /app/bin/revit-open-url
+      - install -Dm644 flatpak/io.github.jabern.RevitOnLinux.svg -t /app/share/icons/hicolor/scalable/apps
+      - install -Dm644 flatpak/io.github.jabern.RevitOnLinux.desktop -t /app/share/applications
+      - install -Dm644 flatpak/io.github.jabern.RevitOnLinux.Revit.desktop -t /app/share/applications
+      - install -Dm644 flatpak/io.github.jabern.RevitOnLinux.SignIn.desktop -t /app/share/applications
+      - install -Dm644 flatpak/io.github.jabern.RevitOnLinux.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 tools/revit-on-linux-mime.xml /app/share/mime/packages/io.github.jabern.RevitOnLinux.xml
+    sources:
+      - type: file
+        path: ../install.sh
+      - type: dir
+        path: ../patches
+        dest: patches
+      - type: dir
+        path: ../tools
+        dest: tools
+        skip:
+          - __pycache__
+          - webview-events.log
+          - webview-watchd.lock
+      - type: dir
+        path: .
+        dest: flatpak

@@ -1,0 +1,200 @@
+name: Build Patched Wine Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      wine_version:
+        description: 'Wine upstream git branch/tag'
+        required: true
+        default: 'wine-12.0-rc1'
+      create_release:
+        description: 'Publish archive to GitHub Releases'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release tag (if publishing)'
+        required: false
+        default: 'runtime-wine12.0-rc1'
+  push:
+    branches:
+      - main
+    paths:
+      - 'patches/**'
+      - '.github/workflows/build-wine.yml'
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-wine:
+    name: Build Wine (${{ inputs.wine_version || 'wine-12.0-rc1' }})
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ccache cabextract flex bison \
+            gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-x86-64 g++-mingw-w64-i686 \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcomposite-dev \
+            libxdamage-dev libxcursor-dev libxi-dev libxfixes-dev libxrender-dev \
+            libgl-dev libegl-dev libvulkan-dev libfreetype-dev libfontconfig-dev \
+            libgnutls28-dev libpulse-dev libasound2-dev libudev-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libcups2-dev xz-utils
+          x86_64-w64-mingw32-g++ --version | head -n 1
+          i686-w64-mingw32-g++ --version | head -n 1
+
+      - name: Set up ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-wine-${{ runner.os }}-${{ inputs.wine_version || 'wine-12.0-rc1' }}-${{ github.sha }}
+          restore-keys: |
+            ccache-wine-${{ runner.os }}-${{ inputs.wine_version || 'wine-12.0-rc1' }}-
+            ccache-wine-${{ runner.os }}-
+
+      - name: Configure ccache
+        run: |
+          ccache -M 5G
+          ccache -s
+
+      - name: Clone Wine upstream
+        run: |
+          WINE_VER="${{ inputs.wine_version || 'wine-12.0-rc1' }}"
+          git clone --depth 1 --branch "$WINE_VER" https://gitlab.winehq.org/wine/wine.git wine-src
+
+      - name: Apply the patch series
+        run: |
+          cd wine-src
+          for patch_file in "$GITHUB_WORKSPACE"/patches/*.patch; do
+            patch_name="$(basename "$patch_file")"
+            echo "::group::Applying $patch_name"
+            if ! patch -p1 -N < "$patch_file"; then
+              echo "::error file=patches/$patch_name::Failed to apply patch $patch_name"
+              find . -name "*.rej" -exec echo "--- {} ---" \; -exec cat {} \;
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Check the ntsync kernel header
+        run: |
+          # The runner's kernel headers predate ntsync (Linux 6.14); the header is
+          # only needed at build time, Wine uses /dev/ntsync when available.
+          echo "006437ee52a3e04f921df77081eb5c21c44c71f598b10ac534c6ef9e78296262  kernel-headers/linux/ntsync.h" | sha256sum -c
+
+      - name: Configure Wine (WoW64)
+        run: |
+          mkdir -p build-wine
+          cd build-wine
+          ../wine-src/configure \
+            --prefix=/opt/wine-revit \
+            --enable-archs=i386,x86_64 \
+            --disable-tests \
+            --without-capi \
+            --without-gstreamer \
+            CPPFLAGS="-I$GITHUB_WORKSPACE/kernel-headers" \
+            CC="ccache gcc" CXX="ccache g++" \
+            i386_CC="ccache i686-w64-mingw32-gcc" i386_CXX="ccache i686-w64-mingw32-g++" \
+            x86_64_CC="ccache x86_64-w64-mingw32-gcc" x86_64_CXX="ccache x86_64-w64-mingw32-g++"
+
+          err=0
+          grep -q '^#define SONAME_LIBXDAMAGE ' include/config.h || { echo "::error::XDamage support missing (viewport repaint, WebView2 composition)"; err=1; }
+          grep -q '^#define HAVE_LINUX_NTSYNC_H 1' include/config.h || { echo "::error::ntsync support missing"; err=1; }
+          grep -q '^#define SONAME_LIBX11 ' include/config.h || { echo "::error::X11 support missing"; err=1; }
+          grep -q '^#define SONAME_LIBFREETYPE ' include/config.h || { echo "::error::FreeType missing"; err=1; }
+          grep -q '^#define SONAME_LIBVULKAN ' include/config.h || { echo "::error::Vulkan missing (DXVK, WebView2's renderer)"; err=1; }
+          for arch in x86_64 i386; do
+            grep -q "dlls/icu/$arch-windows/icu.dll" Makefile || { echo "::error::$arch icu.dll not enabled; the MinGW C++ compiler is missing"; err=1; }
+          done
+          if [ $err -ne 0 ]; then
+            grep -i -E "warning|error|unsupported|c\+\+|icu" config.log | tail -n 50 || true
+            exit 1
+          fi
+
+      - name: Compile Wine
+        run: |
+          cd build-wine
+          make -j"$(nproc)"
+          ccache -s
+
+      - name: Stage and package the runtime
+        run: |
+          cd build-wine
+          make install DESTDIR="$GITHUB_WORKSPACE/staging"
+          cd "$GITHUB_WORKSPACE/staging/opt/wine-revit"
+
+          # .NET (Revit, the Autodesk services) needs ICU: icuuc/icuin forward to icu.dll.
+          for arch in x86_64 i386; do
+            for dll in icu icuuc icuin; do
+              test -s "lib/wine/$arch-windows/$dll.dll" || { echo "::error::Missing $arch $dll.dll"; exit 1; }
+            done
+          done
+          x86_64-w64-mingw32-objdump -p lib/wine/x86_64-windows/icu.dll | grep -q u_charsToUChars ||
+            { echo "::error::u_charsToUChars missing from icu.dll"; exit 1; }
+
+          # Runtime only: no headers or import libraries, no debug information.
+          rm -rf include
+          find . -name '*.a' -delete
+          find lib/wine/x86_64-unix -type f -name '*.so' -exec strip --strip-unneeded {} +
+          strip --strip-unneeded bin/wineserver lib/wine/x86_64-unix/wine lib/wine/x86_64-unix/wine-preloader 2>/dev/null || true
+          find lib/wine/x86_64-windows -type f -exec x86_64-w64-mingw32-strip --strip-unneeded {} + 2>/dev/null || true
+          find lib/wine/i386-windows -type f -exec i686-w64-mingw32-strip --strip-unneeded {} + 2>/dev/null || true
+          cat "$GITHUB_WORKSPACE"/patches/*.patch | sha256sum | cut -c1-16 > .revit-linux-patchset
+          ./bin/wine --version
+          # Refuse runtimes that only start on newer CPUs.
+          if find bin lib/wine/x86_64-unix -type f -exec readelf -n {} + 2>/dev/null | grep -E 'x86 ISA needed:.*x86-64-v[2-4]'; then
+            echo "::error::Runtime requires a newer x86-64 level than baseline"; exit 1
+          fi
+
+          WINE_VER="${{ inputs.wine_version || 'wine-12.0-rc1' }}"
+          TARBALL="wine-revit-${WINE_VER#wine-}-x86_64.tar.xz"
+          tar -cf - . | xz -9 -T0 > "$GITHUB_WORKSPACE/$TARBALL"
+          cd "$GITHUB_WORKSPACE"
+          sha256sum "$TARBALL" > "$TARBALL.sha256"
+          echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
+          echo "Generated $TARBALL ($(du -h "$TARBALL" | cut -f1))"
+          cat "$TARBALL.sha256"
+
+      - name: Test a fresh setup with the new runtime
+        run: tests/setup-test.sh "$TARBALL"
+
+      - name: Upload the runtime
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.TARBALL }}
+          path: |
+            ${{ env.TARBALL }}
+            ${{ env.TARBALL }}.sha256
+          retention-days: 14
+
+      - name: Upload config.log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: wine-configure-log
+          path: build-wine/config.log
+          retention-days: 7
+
+      - name: Publish to GitHub Releases
+        if: github.event_name == 'release' || inputs.create_release == true
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          files: |
+            ${{ env.TARBALL }}
+            ${{ env.TARBALL }}.sha256
+          draft: false
+          # A runtime built on its own is a pre-release: never the "latest" release,
+          # which the app's update check reads for its Flatpak bundle.
+          prerelease: ${{ github.event_name != 'release' }}
+          # never replace a runtime already published (install.sh pins its checksum)
+          overwrite_files: false

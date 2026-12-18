@@ -1,0 +1,148 @@
+name: Build Flatpak
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the bundle to this existing release (leave empty to only build)'
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+    paths:
+      - 'flatpak/**'
+      - 'tools/**'
+      - 'patches/**'
+      - 'install.sh'
+      - '.github/workflows/flatpak.yml'
+  pull_request:
+    paths:
+      - 'flatpak/**'
+      - 'tools/**'
+      - 'patches/**'
+      - 'install.sh'
+      - '.github/workflows/flatpak.yml'
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+# Publishing commits to gh-pages: one at a time.
+concurrency:
+  group: ${{ (github.event_name == 'release' || inputs.release_tag != '') && 'flatpak-publish' || format('flatpak-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+env:
+  APP_ID: io.github.jabern.RevitOnLinux
+  BUNDLE: RevitOnLinux.flatpak
+  # App releases go to the Flatpak repository on GitHub Pages; the Wine runtime's
+  # pre-releases only get a bundle.
+  PUBLISH: ${{ (github.event_name == 'release' && !github.event.release.prerelease) || inputs.release_tag != '' }}
+  # The signing key's fingerprint: a repository variable, next to the private key
+  # in the FLATPAK_GPG_PRIVATE_KEY secret (README.md, "Publishing the Flatpak").
+  GPG_KEY_ID: ${{ vars.FLATPAK_GPG_KEY_ID }}
+
+jobs:
+  flatpak:
+    name: Build Flatpak bundle
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Flatpak and flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            flatpak flatpak-builder appstream desktop-file-utils dbus elfutils ostree
+          # Ubuntu 24.04 restricts unprivileged user namespaces, which
+          # bubblewrap needs for both building and running Flatpaks.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Validate metadata
+        run: |
+          desktop-file-validate flatpak/*.desktop
+          appstreamcli validate --no-net flatpak/${APP_ID}.metainfo.xml
+
+      - name: Cache flatpak-builder downloads and builds
+        uses: actions/cache@v6
+        with:
+          path: .flatpak-builder
+          key: flatpak-builder-${{ hashFiles('flatpak/*.yml') }}-${{ github.sha }}
+          restore-keys: |
+            flatpak-builder-${{ hashFiles('flatpak/*.yml') }}-
+            flatpak-builder-
+
+      - name: Build
+        run: |
+          # The runner has no usable FUSE, so build without rofiles-fuse.
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --repo=repo --force-clean build-flatpak flatpak/${APP_ID}.yml
+
+      - name: Export bundle
+        if: env.PUBLISH != 'true'
+        run: |
+          # --runtime-repo lets software centers fetch the GNOME runtime from
+          # Flathub when someone opens the bundle.
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo "$BUNDLE" "$APP_ID" master
+
+      - name: Publish to the Flatpak repository
+        if: env.PUBLISH == 'true'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          export GPG_HOMEDIR="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GPG_HOMEDIR"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --homedir "$GPG_HOMEDIR" --batch --import
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin gh-pages; then
+            git worktree add site FETCH_HEAD
+          else
+            git worktree add --orphan -b gh-pages site
+          fi
+          # The new commit goes on top of the published one; the bundle holds the
+          # same signed commit and subscribes whoever installs it to the repository.
+          flatpak/publish-repo.sh repo site "$BUNDLE"
+          cd site
+          git add -A
+          # A rerun of the same build changes nothing.
+          git diff --cached --quiet || git commit -q -m "Revit on Linux ${{ inputs.release_tag || github.event.release.tag_name }}"
+          git push origin HEAD:gh-pages
+
+      - name: Checksum
+        run: |
+          sha256sum "$BUNDLE" > "$BUNDLE.sha256"
+          ls -l "$BUNDLE"
+          cat "$BUNDLE.sha256"
+
+      - name: Check that the bundle installs
+        run: |
+          flatpak install --user -y --noninteractive "$BUNDLE"
+          flatpak info --user "$APP_ID"
+          dbus-run-session -- flatpak run --command=sh "$APP_ID" -c 'test -x /app/bin/revit-on-linux && test -x /app/bin/revit-2027 && test -x /app/bin/revit-signin-handler && test -x /app/bin/revit-open-url && cabextract --version && python3 -c "import regipy, pefile, gi; gi.require_version(\"Adw\", \"1\"); from gi.repository import Adw" && /app/bin/revit-2027 --help'
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.BUNDLE }}
+          path: |
+            ${{ env.BUNDLE }}
+            ${{ env.BUNDLE }}.sha256
+          retention-days: 14
+
+      - name: Attach to GitHub release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          # Only add the files: editing the release itself is not allowed for
+          # this token. Unlike the Wine runtime, nothing pins the bundle's
+          # checksum, so a rebuilt bundle may replace the previous one.
+          gh release upload "$TAG" "$BUNDLE" "$BUNDLE.sha256" --clobber --repo "$GITHUB_REPOSITORY"

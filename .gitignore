@@ -7,10 +7,13 @@ __pycache__/
 *.pyc
 tools/webview-events.log
 tools/webview-watchd.lock
-tools/revit-bridge/obj/
-tools/revit-bridge/out/
-tools/revit-bridge/bin/
 build-runtime-local.sh
 prefix-backup-*/
 build-resume-local.sh
 test-prefix-*/
+
+# Flatpak builds
+.flatpak-builder/
+build-flatpak/
+repo/
+*.flatpak
