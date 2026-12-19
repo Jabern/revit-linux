@@ -151,7 +151,7 @@ Tested on 2026-12-15 with the Wine 12.0-rc1 runtime, on the reference machine
 | DXVK 3D and plan views, ViewCube orbit | render and redraw live |
 | Drawing walls | live preview, temporary dimensions and snaps; undo works |
 | WebView2 dialogs (Account, sign-in) | not tested on 12.0-rc1 |
-| WebView2-Linux in place of Edge | a development build renders Home, the Project Browser (select, double-click, search) and Dynamo's start page and library; the release build is not tested yet |
+| WebView2-Linux in place of Edge | v0.1.1 (2026-12-20): Home with thumbnails, the Project Browser (double-click, search) and Dynamo (splash, start page, New, library search) work; the account menu's **Account Details** dialog stays empty (its page load is aborted; Edge shows it). `REVIT_WEBVIEW=edge` still selects Edge |
 | Exiting Revit | the journal records the exit, but `Revit.exe` keeps running; `revit-2027 --stop` ends it |
 | The app and the Flatpak | new; CI builds them, not yet tested with a full Revit install |
 
