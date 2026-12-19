@@ -28,6 +28,7 @@ The series has two parts:
 | `07-x11-child-window-composition` | Child, layered and other-process child windows composed into their top-level window (WPF panes, the DXVK viewport, WebView2 surfaces, the Accelerated Graphics bar). |
 | `08-gdiplus-flatten-s-curve-beziers` | S-shaped Bezier curves flattened correctly. |
 | `10-x11-follow-wm-frame` | Title bar height and placement from the window manager's frame. |
+| `12-x11-pointer-warps-while-dragging` | Pointer warps that Xwayland refuses while a button is held are made up for, so dragging the ViewCube past the screen edge (Revit moves the pointer back) keeps orbiting instead of jumping; `WINE_DISABLE_CLIP_CURSOR` turns cursor clipping off. |
 | `13-server-refuse-sibling-pid-namespaces` | The wineserver refuses processes from a sibling PID namespace (another Flatpak instance), whose ids it can't signal. |
 | `14-opengl-alpha-window-formats` | OpenGL pixel formats with alpha (wined3d's GL renderer). |
 | `15-faster-startup` | Font mapping, link-local metadata, module lookups, COM waits, environment lookups. |

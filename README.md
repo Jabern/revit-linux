@@ -143,7 +143,7 @@ Tested on 2026-12-15 with the Wine 12.0-rc1 runtime, on the reference machine
 
 | Area | State |
 |---|---|
-| Wine runtime with the Revit patch stack | builds; all 40 patches apply to a clean Wine 12.0-rc1 tree |
+| Wine runtime with the Revit patch stack | builds; all 41 patches apply to a clean Wine 12.0-rc1 tree |
 | Prefix preparation, fonts, DXVK, DLL rules | works |
 | Revit media extraction and licensing | works (tested on 11.18; license and sign-in carry over to 12.0-rc1) |
 | Home (WebView2) | renders; redraws after returning from a model |
@@ -193,7 +193,7 @@ These matter when changing the Wine runtime under an existing Revit prefix:
 ## What the patches do
 
 Stock Wine shows blank panes, misplaces windows or hangs with Revit. This
-project keeps 40 patches for Wine 12.0-rc1 in [`patches/`](patches);
+project keeps 41 patches for Wine 12.0-rc1 in [`patches/`](patches);
 [patches/README.md](patches/README.md) lists them all.
 
 - **Patches 02-33** are copies of [Rhino on Linux](https://github.com/Jabern/rhino-linux)'s
