@@ -39,8 +39,8 @@ unset WINEDLLOVERRIDES
 RELEASE=2027
 REVIT_DIR="$PREFIX/drive_c/Program Files/Autodesk/Revit $RELEASE"
 
-DXVK_VERSION=3.0.2
-DXVK_SHA256=9c538924110a7cdef871ca36dee218c0774124374ffdeb38af4b76be55bdf7c2
+DXVK_VERSION=3.2.1
+DXVK_SHA256=18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c
 
 # Microsoft core fonts (redistributable installers), with their published checksums.
 declare -A COREFONTS=(
