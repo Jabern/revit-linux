@@ -99,7 +99,14 @@ In the Flatpak, the same commands are
 `flatpak run --command=revit-2027 io.github.jabern.RevitOnLinux …`.
 
 The launcher reads `~/.config/revit-linux/config`, written by the installer;
-`REVIT_PREFIX` and `REVIT_WINE` in the environment override it.
+`REVIT_PREFIX`, `REVIT_WINE` and `REVIT_WEBVIEW` in the environment override it.
+
+Revit's web panes (Home, the Project Browser, Dynamo, the Autodesk sign-in) use
+[WebView2-Linux](https://github.com/Jabern/WebView2-Linux) by default: a Linux
+Chromium that Wine embeds in Revit's windows, installed in the runtime. To use
+the Edge WebView2 runtime that Revit's installer puts in the prefix instead, set
+`REVIT_WEBVIEW=edge` (in the config file or the environment). A runtime without
+WebView2-Linux uses Edge.
 
 ## Updating and uninstalling
 
@@ -144,13 +151,15 @@ Tested on 2026-12-15 with the Wine 12.0-rc1 runtime, on the reference machine
 | DXVK 3D and plan views, ViewCube orbit | render and redraw live |
 | Drawing walls | live preview, temporary dimensions and snaps; undo works |
 | WebView2 dialogs (Account, sign-in) | not tested on 12.0-rc1 |
+| WebView2-Linux in place of Edge | a development build renders Home, the Project Browser (select, double-click, search) and Dynamo's start page and library; the release build is not tested yet |
 | Exiting Revit | the journal records the exit, but `Revit.exe` keeps running; `revit-2027 --stop` ends it |
 | The app and the Flatpak | new; CI builds them, not yet tested with a full Revit install |
 
 Other known limitations:
 
-- The bundled WebView2 runtime is 103; Revit's newer SDK setting is patched
-  locally by `tools/patch-webview2-sdk.py`.
+- With `REVIT_WEBVIEW=edge`, the WebView2 runtime is the 103 that comes with
+  Revit; Revit's newer SDK setting is patched locally by
+  `tools/patch-webview2-sdk.py`.
 - The DXVK drag preview is a single frame; builtin wined3d can ghost.
 - `riched20` `ITextPara` list methods remain unimplemented.
 - The Revit driver string is reported as "Unknown"; cosmetic.
@@ -197,7 +206,10 @@ project keeps 31 patches for Wine 12.0-rc1 in [`patches/`](patches);
 downloading it. It needs `bison`, `flex`, `gcc`, `mingw-w64` with its C++
 compilers (Wine 12 builds its ICU DLL with them) and the X11, Vulkan and
 FreeType development headers; `ccache` makes rebuilds much faster.
-`--wine-src DIR` uses a Wine 12.0-rc1 tree you already have.
+`--wine-src DIR` uses a Wine 12.0-rc1 tree you already have. A runtime built
+this way has no WebView2-Linux, so Revit uses Edge; to add it, unpack a
+[WebView2-Linux release](https://github.com/Jabern/WebView2-Linux/releases)
+and run its `install.sh ~/.local/share/wine-revit`.
 
 To build the Flatpak from this repository:
 
@@ -210,7 +222,9 @@ flatpak run org.flatpak.Builder --user --install --install-deps-from=flathub \
 ### Continuous integration
 
 - [`build-wine.yml`](.github/workflows/build-wine.yml) builds the Wine runtime
-  from `patches/`, checks it and installs it into a fresh home folder
+  from `patches/`, adds the WebView2-Linux release pinned in the workflow
+  (`WEBVIEW2_LINUX_VERSION`, `WEBVIEW2_LINUX_SHA256`), checks it and installs it
+  into a fresh home folder
   (`tests/setup-test.sh`). Run by hand with **Publish archive**, it attaches the
   runtime to a pre-release; pin its URL and checksum in `install.sh`
   (`WINE_RELEASE_URL`, `WINE_RELEASE_SHA256`).
@@ -239,6 +253,8 @@ The Flatpak repository is signed with a GPG key kept for this project:
   patches, the app and the Flatpak this project's are built from.
 - [DXVK](https://github.com/doitsujin/dxvk) by Philip Rebohle and contributors
   runs Revit's Direct3D.
+- [WebView2-Linux](https://github.com/Jabern/WebView2-Linux) runs Revit's web
+  panes.
 - [regipy](https://github.com/mkorman90/regipy) reads the registry hives in
   Revit's packages, and [pefile](https://github.com/erocarrera/pefile) reads its
   executables.

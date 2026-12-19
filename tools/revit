@@ -9,11 +9,11 @@
 #   revit-2027 --winecfg         open winecfg for the Revit prefix
 #
 # Configuration: ~/.config/revit-linux/config (written by the installer);
-# REVIT_PREFIX, REVIT_WINE and REVIT_TEMPLATE in the environment take precedence.
+# REVIT_PREFIX, REVIT_WINE, REVIT_TEMPLATE and REVIT_WEBVIEW in the environment take precedence.
 set -euo pipefail
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/revit-linux/config"
-ENV_PREFIX="${REVIT_PREFIX:-}" ENV_WINE="${REVIT_WINE:-}" ENV_TEMPLATE="${REVIT_TEMPLATE:-}"
+ENV_PREFIX="${REVIT_PREFIX:-}" ENV_WINE="${REVIT_WINE:-}" ENV_TEMPLATE="${REVIT_TEMPLATE:-}" ENV_WEBVIEW="${REVIT_WEBVIEW:-}"
 # shellcheck source=/dev/null
 if [ -f "$CONFIG" ]; then . "$CONFIG"; fi
 REVIT_PREFIX="${ENV_PREFIX:-${REVIT_PREFIX:-$HOME/.wine-revit}}"
@@ -141,9 +141,26 @@ export DXVK_STATE_CACHE=1
 export DXVK_STATE_CACHE_PATH="${XDG_CACHE_HOME:-$HOME/.cache}/dxvk"
 mkdir -p "$DXVK_STATE_CACHE_PATH"
 
-# WebView2: Chromium cannot start its renderer processes inside its sandbox
-# under Wine. Keep the bundled runtime (103) that is registered in the prefix;
-# newer runtimes render but do not present.
+# WebView2 for Home, the Project Browser, Dynamo and the Autodesk sign-in:
+# REVIT_WEBVIEW=native (default): WebView2-Linux, Wine's own WebView2Loader.dll with
+#   a Linux Chromium (CEF) host from the runtime's lib/wine-webview2; no Edge needed.
+# REVIT_WEBVIEW=edge: the Edge WebView2 runtime (103) that Revit's installer put in
+#   the prefix, started by Revit's own WebView2Loader.dll.
+REVIT_WEBVIEW="${ENV_WEBVIEW:-${REVIT_WEBVIEW:-native}}"
+wv2_host="${WINE_WEBVIEW2_HOST:-$(dirname "$REVIT_WINE")/../lib/wine-webview2/wv2host}"
+if [ "$REVIT_WEBVIEW" != edge ] && [ ! -x "$wv2_host" ]; then
+    echo "revit: WebView2-Linux is not in this Wine runtime; using Edge WebView2" >&2
+    REVIT_WEBVIEW=edge
+fi
+if [ "$REVIT_WEBVIEW" = edge ]; then
+    export WINEDLLOVERRIDES="webview2loader=n;${WINEDLLOVERRIDES:-}"
+else
+    export WINEDLLOVERRIDES="webview2loader=b;${WINEDLLOVERRIDES:-}"
+    [ -n "${WINE_WEBVIEW2_HOST:-}" ] && export WINE_WEBVIEW2_HOST
+fi
+
+# Edge's Chromium cannot start its renderer processes inside its sandbox under
+# Wine; newer Edge runtimes than 103 render but do not present.
 export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="${WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:---no-sandbox --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication,HeavyAdIntervention,RendererCodeIntegrity --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --disable-client-side-phishing-detection --disable-default-apps --disable-hang-monitor --disable-prompt-on-repost --disable-breakpad --disable-renderer-backgrounding --disable-background-timer-throttling --no-first-run --no-default-browser-check --no-pings --enable-gpu-rasterization --enable-zero-copy --disk-cache-size=33554432}"
 
 # The WebView2 cache is a SQLite-heavy directory; on NTFS it makes startup
