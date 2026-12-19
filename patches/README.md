@@ -6,7 +6,7 @@ own. They are compatibility work for Revit 2027, not upstream submissions.
 
 The series has two parts:
 
-- **02-31: shared with [rhino-linux](https://github.com/Jabern/rhino-linux).**
+- **02-33: shared with [rhino-linux](https://github.com/Jabern/rhino-linux).**
   Each file is an identical copy of Rhino on Linux's patch of the same name,
   so the two runtimes carry the same generic Wine fixes. Their full
   description, the problem each solves and how it was checked are in Rhino on
@@ -28,6 +28,7 @@ The series has two parts:
 | `07-x11-child-window-composition` | Child, layered and other-process child windows composed into their top-level window (WPF panes, the DXVK viewport, WebView2 surfaces, the Accelerated Graphics bar). |
 | `08-gdiplus-flatten-s-curve-beziers` | S-shaped Bezier curves flattened correctly. |
 | `10-x11-follow-wm-frame` | Title bar height and placement from the window manager's frame. |
+| `13-server-refuse-sibling-pid-namespaces` | The wineserver refuses processes from a sibling PID namespace (another Flatpak instance), whose ids it can't signal. |
 | `14-opengl-alpha-window-formats` | OpenGL pixel formats with alpha (wined3d's GL renderer). |
 | `15-faster-startup` | Font mapping, link-local metadata, module lookups, COM waits, environment lookups. |
 | `16-x11-no-focus-steal-from-background` | Background windows don't take the focus. |
@@ -43,6 +44,7 @@ The series has two parts:
 | `29-vcomp-static-loop-wrap` | 32-bit static OpenMP loops with extreme bounds (`vcomp140` is builtin for Revit). |
 | `30-winex11-unmanage-captionless-popups` | WPF popups that drop their caption before they are shown stay unmanaged. |
 | `31-win32u-layered-window-client-surfaces` | WPF popups and tooltips drawn with `UpdateLayeredWindow` aren't black on Wine 12. |
+| `33-ntdll-exact-name-finds-hidden-folders` | A lookup of an exact name finds the prefix's own folders (and `/dev`, `/proc`, `/sys`) that directory listings leave out, so `Z:` paths into them parse. |
 | `40-kernelbase-set-thread-ideal-processor-ex` | `SetThreadIdealProcessorEx`, which .NET's server GC calls (the launcher sets `DOTNET_gcServer=1`). |
 | `41-user32-dialog-dpi-behavior` | `Set/GetDialogDpiChangeBehavior` and `Set/GetDialogControlDpiChangeBehavior`, imported by Revit; the stubs aborted it. |
 | `42-dxgi-unknown-swapchain-format` | `DXGI_FORMAT_UNKNOWN` back buffers from Autodesk OGS, when Revit runs on Wine's builtin dxgi instead of DXVK. |
