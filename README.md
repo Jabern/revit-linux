@@ -102,11 +102,13 @@ The launcher reads `~/.config/revit-linux/config`, written by the installer;
 `REVIT_PREFIX`, `REVIT_WINE` and `REVIT_WEBVIEW` in the environment override it.
 
 Revit's web panes (Home, the Project Browser, Dynamo, the Autodesk sign-in) use
-[WebView2-Linux](https://github.com/Jabern/WebView2-Linux) by default: a Linux
-Chromium that Wine embeds in Revit's windows, installed in the runtime. To use
-the Edge WebView2 runtime that Revit's installer puts in the prefix instead, set
-`REVIT_WEBVIEW=edge` (in the config file or the environment). A runtime without
-WebView2-Linux uses Edge.
+the Edge WebView2 runtime that Revit's installer puts in the prefix. The runtime
+also carries [WebView2-Linux](https://github.com/Jabern/WebView2-Linux), a Linux
+Chromium that Wine embeds in Revit's windows: set `REVIT_WEBVIEW=native` (in the
+config file or the environment) to use it. It isn't the default yet because the
+account menu's **Account Details** dialog stays empty with it, and the Autodesk
+sign-in uses the same kind of window. A runtime without WebView2-Linux always
+uses Edge.
 
 ## Updating and uninstalling
 
