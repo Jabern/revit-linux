@@ -109,6 +109,10 @@ then pass "deploy-revit.sh repair finishes"; else fail "deploy-revit.sh repair f
 stop_prefix
 check "DXVK config placed next to Revit.exe" test -f "$REVIT_DIR/dxvk.conf"
 check "Revit's own d3dcompiler_47 used" cmp "$REVIT_DIR/d3dcompiler_v2/d3dcompiler_47.dll" "$PREFIX/drive_c/windows/system32/d3dcompiler_47.dll"
+if [ -f "$RUNTIME/lib/wine-revit-dxvk/SHA256SUMS" ]; then
+    check "the runtime's fixed DXVK d3d9 (64-bit) installed" cmp "$RUNTIME/lib/wine-revit-dxvk/x64/d3d9.dll" "$PREFIX/drive_c/windows/system32/d3d9.dll"
+    check "the runtime's fixed DXVK d3d9 (32-bit) installed" cmp "$RUNTIME/lib/wine-revit-dxvk/x32/d3d9.dll" "$PREFIX/drive_c/windows/syswow64/d3d9.dll"
+fi
 
 echo "== Launcher"
 check "revit-2027 --help" in_home "$T/.local/bin/revit-2027" --help

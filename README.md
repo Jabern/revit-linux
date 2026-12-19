@@ -160,6 +160,10 @@ Other known limitations:
 - With `REVIT_WEBVIEW=edge`, the WebView2 runtime is the 103 that comes with
   Revit; Revit's newer SDK setting is patched locally by
   `tools/patch-webview2-sdk.py`.
+- DXVK is 3.2.1 (Dynamo's 3D preview needs 3.1.1 or later). Its `d3d9.dll` is
+  rebuilt in CI with `patches/dxvk`, which stops a crash when WPF creates a
+  surface on its own memory, and ships in the runtime (`lib/wine-revit-dxvk`);
+  a runtime you build yourself uses DXVK's release as it is.
 - The DXVK drag preview is a single frame; builtin wined3d can ghost.
 - `riched20` `ITextPara` list methods remain unimplemented.
 - The Revit driver string is reported as "Unknown"; cosmetic.

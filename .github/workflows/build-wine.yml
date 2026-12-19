@@ -37,6 +37,8 @@ jobs:
       # tools/revit): its release add-on, pinned by checksum
       WEBVIEW2_LINUX_VERSION: v0.1.0
       WEBVIEW2_LINUX_SHA256: 5dbf38b016b6d65a373fbc6024db44b758b6e76382dcb9b78fa1a6d5d57ccd7e
+      # DXVK whose d3d9 is rebuilt with patches/dxvk (tools/deploy-revit.sh installs it)
+      DXVK_VERSION: 3.2.1
 
     steps:
       - name: Check out repository
@@ -47,7 +49,7 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential ccache cabextract flex bison \
+            build-essential ccache cabextract flex bison meson ninja-build glslang-tools \
             gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-x86-64 g++-mingw-w64-i686 \
             libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcomposite-dev \
             libxdamage-dev libxcursor-dev libxi-dev libxfixes-dev libxrender-dev \
@@ -131,6 +133,21 @@ jobs:
           make -j"$(nproc)"
           ccache -s
 
+      - name: Build DXVK's d3d9 with the fix
+        run: |
+          git clone --quiet --depth 1 --branch "v$DXVK_VERSION" --recurse-submodules \
+            --shallow-submodules https://github.com/doitsujin/dxvk.git "$RUNNER_TEMP/dxvk"
+          cd "$RUNNER_TEMP/dxvk"
+          for p in "$GITHUB_WORKSPACE"/patches/dxvk/"$DXVK_VERSION"-*.patch; do
+            git apply "$p" || { echo "::error file=patches/dxvk/${p##*/}::Failed to apply"; exit 1; }
+          done
+          for b in 64 32; do
+            meson setup --cross-file "build-win$b.txt" --buildtype release \
+              -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false \
+              "build$b" >/dev/null
+            ninja -C "build$b" src/d3d9/d3d9.dll
+          done
+
       - name: Stage and package the runtime
         run: |
           cd build-wine
@@ -154,6 +171,14 @@ jobs:
           find lib/wine/x86_64-windows -type f -exec x86_64-w64-mingw32-strip --strip-unneeded {} + 2>/dev/null || true
           find lib/wine/i386-windows -type f -exec i686-w64-mingw32-strip --strip-unneeded {} + 2>/dev/null || true
           cat "$GITHUB_WORKSPACE"/patches/*.patch | sha256sum | cut -c1-16 > .revit-linux-patchset
+          # DXVK's d3d9 with patches/dxvk, which tools/deploy-revit.sh puts over the release's
+          mkdir -p lib/wine-revit-dxvk/x64 lib/wine-revit-dxvk/x32
+          cp "$RUNNER_TEMP/dxvk/build64/src/d3d9/d3d9.dll" lib/wine-revit-dxvk/x64/
+          cp "$RUNNER_TEMP/dxvk/build32/src/d3d9/d3d9.dll" lib/wine-revit-dxvk/x32/
+          x86_64-w64-mingw32-strip --strip-unneeded lib/wine-revit-dxvk/x64/d3d9.dll
+          i686-w64-mingw32-strip --strip-unneeded lib/wine-revit-dxvk/x32/d3d9.dll
+          echo "$DXVK_VERSION" > lib/wine-revit-dxvk/VERSION
+          (cd lib/wine-revit-dxvk && sha256sum x64/d3d9.dll x32/d3d9.dll > SHA256SUMS && cat SHA256SUMS)
           # WebView2-Linux: Wine's own webview2loader.dll and a Linux Chromium (CEF) host in
           # lib/wine-webview2, which patches 07 and 52 let Wine embed in Revit's windows
           wv2="webview2-linux-$WEBVIEW2_LINUX_VERSION-x86_64"

@@ -1,0 +1,25 @@
+From: Jabern <Jabern@users.noreply.github.com>
+Subject: [PATCH] d3d9: Skip initial data that already is the surface's memory
+
+WPF creates D3DPOOL_SYSTEMMEM surfaces on its own buffer (pSharedHandle as
+an imported pointer) and passes the same buffer as initial data. The
+texture maps straight to that buffer, so copying the initial data packs it
+onto itself, which faults when the buffer is read-only. Rhino 8 crashes on
+start with DXVK 3.2.1 because of this.
+---
+diff --git a/src/d3d9/d3d9_initializer.cpp b/src/d3d9/d3d9_initializer.cpp
+index a998035..f15c60b 100644
+--- a/src/d3d9/d3d9_initializer.cpp
++++ b/src/d3d9/d3d9_initializer.cpp
+@@ -117,6 +117,11 @@ namespace dxvk {
+     // If the buffer is mapped, we can write data directly
+     // to the mapped memory region instead of doing it on
+     // the GPU. Same goes for zero-initialization.
++    // A surface created on memory the application owns (an imported pointer) maps
++    // straight to that memory: its initial data is already in place.
++    if (pInitialData && pInitialData == mapPtr)
++      return;
++
+     if (pInitialData) {
+       // Initial data is only supported for textures with 1 subresource
+       VkExtent3D mipExtent = pTexture->GetExtentMip(0);

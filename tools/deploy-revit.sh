@@ -217,6 +217,14 @@ for dll in d3d9 d3d10core d3d11 dxgi; do
     cp -f "$tmp/dxvk-$DXVK_VERSION/x32/$dll.dll" "$PREFIX/drive_c/windows/syswow64/$dll.dll"
 done
 rm -rf "$tmp"
+# The runtime's d3d9, built from the same DXVK with patches/dxvk (WPF's surfaces on
+# its own memory), when the runtime has one for this DXVK version.
+fixed="$(dirname "$(dirname "$WINE_BIN")")/lib/wine-revit-dxvk"
+if [ "$(cat "$fixed/VERSION" 2>/dev/null)" = "$DXVK_VERSION" ]; then
+    (cd "$fixed" && sha256sum --quiet -c SHA256SUMS) || { echo "error: the runtime's DXVK d3d9 does not match its checksums" >&2; exit 1; }
+    cp -f "$fixed/x64/d3d9.dll" "$PREFIX/drive_c/windows/system32/d3d9.dll"
+    cp -f "$fixed/x32/d3d9.dll" "$PREFIX/drive_c/windows/syswow64/d3d9.dll"
+fi
 
 # 4. Post-install fixes -----------------------------------------------------------
 if [ -f "$REVIT_DIR/Revit.exe" ]; then
