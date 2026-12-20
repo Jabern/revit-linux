@@ -21,5 +21,17 @@ if [ -n "${FLATPAK_ID:-}" ] && [ -z "${REVIT_BROKER_CHILD:-}" ] && [ -f "$BROKER
     [ "$rc" -eq 3 ] || exit "$rc"
 fi
 
+# Stamp the prefix for this runtime as the launcher does (tools/revit), so that
+# Wine doesn't run its prefix update (wineboot -u) for a sign-in link.
+WINE_INF="$(dirname "$REVIT_WINE")/../share/wine/wine.inf"
+STAMP="$REVIT_PREFIX/.update-timestamp"
+if [ -f "$WINE_INF" ] && [ -f "$STAMP" ]; then
+    want="$(stat -c %Y "$WINE_INF")"
+    have="$(tr -d '\r\n' < "$STAMP")"
+    if [ "$have" != "$want" ] && [ "$have" != disable ]; then
+        printf '%s' "$want" > "$STAMP"
+    fi
+fi
+
 export WINEPREFIX="$REVIT_PREFIX" WINEDEBUG=-all
 exec "$REVIT_WINE" "C:\\Program Files\\Autodesk\\AdskIdentityManager\\Current\\AdskIdentityManager.exe" "$1"

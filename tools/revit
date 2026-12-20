@@ -69,6 +69,21 @@ if use_broker; then
     [ "$rc" -eq 3 ] || exit "$rc"
 fi
 
+# The prefix keeps its registry when the runtime changes (deploy-revit.sh): Wine
+# runs `wineboot -u` when .update-timestamp differs from its wine.inf, which once
+# left WebView2's Home page white. Stamp the prefix for this runtime instead, so a
+# reinstalled runtime, or the Flatpak and a terminal install taking turns on one
+# prefix, start it as it is. "disable" (Wine's own opt-out) is left alone.
+WINE_INF="$(dirname "$REVIT_WINE")/../share/wine/wine.inf"
+STAMP="$REVIT_PREFIX/.update-timestamp"
+if [ -f "$WINE_INF" ] && [ -f "$STAMP" ]; then
+    want="$(stat -c %Y "$WINE_INF")"
+    have="$(tr -d '\r\n' < "$STAMP")"
+    if [ "$have" != "$want" ] && [ "$have" != disable ]; then
+        printf '%s' "$want" > "$STAMP"
+    fi
+fi
+
 case "${1:-}" in
     --stop)
         pkill -f "revit-webview-watchd[.]py" 2>/dev/null || true
@@ -95,39 +110,86 @@ for arg in "$@"; do
     fi
 done
 
-# A stale Revit from a crashed session (no visible window) would make the next
-# launch look like it did nothing. Only this prefix is affected.
-if pgrep -x "Revit.exe" >/dev/null 2>&1; then
-    if [ ${#args[@]} -gt 0 ]; then
-        echo "Revit is already running. Opening the document in that session..."
-        for doc in "${args[@]}"; do
-            WINEPREFIX="$REVIT_PREFIX" "$REVIT_WINE" start.exe /ProgIDOpen "Revit.Project" "$doc"
-        done
-        exit 0
+# prefix_pids PGREP-ARGS...: matching processes that run in this prefix.
+prefix_pids() {
+    local pid
+    for pid in $(pgrep "$@" 2>/dev/null); do
+        if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "WINEPREFIX=$REVIT_PREFIX"; then
+            echo "$pid"
+        fi
+    done
+}
+# has_window PID: whether PID shows a window. Without xprop this can't be told,
+# so the process counts as live.
+has_window() {
+    command -v xprop >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ] || return 0
+    local w
+    for w in $(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-f]*'); do
+        xprop -id "$w" _NET_WM_PID 2>/dev/null | grep -qw "$1" && return 0
+    done
+    return 1
+}
+# revit_state: "none", "live" (a window, or started less than 3 minutes ago) or
+# "stale" (Revit kept running without a window after it was closed or crashed).
+revit_state() {
+    local pid state=none
+    for pid in $(prefix_pids -x Revit.exe); do
+        if has_window "$pid" || [ "$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')" -lt "${REVIT_STALE_AFTER:-180}" ] 2>/dev/null; then
+            echo live; return
+        fi
+        state=stale
+    done
+    echo "$state"
+}
+say() {
+    echo "$1"
+    [ -t 1 ] || { command -v notify-send >/dev/null 2>&1 && notify-send -a Revit "Revit" "$1" 2>/dev/null; } || true
+}
+# open_in_running: hand the documents to the Revit that runs in this prefix.
+open_in_running() {
+    if [ ${#args[@]} -eq 0 ]; then
+        say "Revit is already running."
+        return
     fi
-    echo "Revit is already running."
-    exit 0
-fi
+    local i
+    for i in $(seq 120); do   # a Revit that is still starting can't take documents yet
+        for pid in $(prefix_pids -x Revit.exe); do has_window "$pid" && break 2; done
+        sleep 1
+    done
+    say "Revit is already running. Opening the document in that session..."
+    for doc in "${args[@]}"; do
+        "$REVIT_WINE" start.exe /ProgIDOpen "Revit.Project" "$doc" 9>&-
+    done
+}
+stop_stale() {
+    say "Revit kept running without a window; ending it and starting a new one."
+    kill -9 $(prefix_pids -x Revit.exe) 2>/dev/null || true
+}
 
-# The prefix keeps its registry when the runtime changes (deploy-revit.sh): Wine
-# runs `wineboot -u` when .update-timestamp differs from its wine.inf, which once
-# left WebView2's Home page white. Stamp the prefix for this runtime instead, so a
-# reinstalled runtime, or the Flatpak and a terminal install taking turns on one
-# prefix, start it as it is. "disable" (Wine's own opt-out) is left alone.
-WINE_INF="$(dirname "$REVIT_WINE")/../share/wine/wine.inf"
-STAMP="$REVIT_PREFIX/.update-timestamp"
-if [ -f "$WINE_INF" ] && [ -f "$STAMP" ]; then
-    want="$(stat -c %Y "$WINE_INF")"
-    have="$(tr -d '\r\n' < "$STAMP")"
-    if [ "$have" != "$want" ] && [ "$have" != disable ]; then
-        printf '%s' "$want" > "$STAMP"
-    fi
+# One launcher at a time per prefix: it holds this lock until Revit exits. Every
+# command it starts gets 9>&-, so that nothing it leaves running keeps the lock.
+exec 9>>"$REVIT_PREFIX/.revit-launcher.lock"
+if ! flock -n 9; then
+    case "$(revit_state)" in
+        stale)
+            stop_stale
+            flock -w 30 9 || { echo "error: another Revit launcher of this prefix doesn't finish" >&2; exit 1; } ;;
+        *)
+            open_in_running
+            exit 0 ;;
+    esac
+else
+    # A Revit without a launcher: the launcher was closed or killed.
+    case "$(revit_state)" in
+        live)  open_in_running; exit 0 ;;
+        stale) stop_stale ;;
+    esac
 fi
 
 # Remove the old licensing hook DLLs and stale licensing agents from a crash.
 rm -f "$REVIT_PREFIX/drive_c/Program Files (x86)/Common Files/Autodesk Shared/AdskLicensing/Current/AdskLicensingAgent/secur32.dll" 2>/dev/null || true
 rm -f "$REVIT_PREFIX/drive_c/Program Files (x86)/Common Files/Autodesk Shared/AdskLicensing/16.1.0.14849/AdskLicensingAgent/secur32.dll" 2>/dev/null || true
-pkill -9 -f "AdskLicensingAgent.exe" 2>/dev/null || true
+kill -9 $(prefix_pids -f "AdskLicensingAgent[.]exe") 2>/dev/null || true
 
 # Multi-monitor & fullscreen: a clipped cursor makes popups and dialogs
 # unclickable under Xwayland.
@@ -220,24 +282,28 @@ if command -v kreadconfig6 >/dev/null 2>&1 && command -v kwriteconfig6 >/dev/nul
     kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skiptaskbarrule 2
     kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skipswitcher false --type bool
     kwriteconfig6 --file kwinrulesrc --group adsk-licensing-above --key skipswitcherrule 2
-    command -v qdbus6 >/dev/null 2>&1 && qdbus6 org.kde.KWin /KWin reconfigure 2>/dev/null || true
+    command -v qdbus6 >/dev/null 2>&1 && qdbus6 org.kde.KWin /KWin reconfigure 9>&- 2>/dev/null || true
 fi
 
 # This instance runs the prefix's wineserver: take the broker, so that later
 # launches run here. If another instance just took it, run there instead.
 if use_broker; then
-    rc=0; python3 "$BROKER" claim "$REVIT_PREFIX" || rc=$?
+    rc=0; python3 "$BROKER" claim "$REVIT_PREFIX" 9>&- || rc=$?
     if [ "$rc" -eq 4 ]; then
+        exec 9>&-
         rc=0; forward_to_broker "${ORIG_ARGS[@]}" || rc=$?
         exit "$rc"
     fi
 fi
 
+# Revit's helpers (licensing, sign-in, web views) and anything else in the prefix,
+# such as a Repair or a second document, are left running when Revit exits:
+# `revit-2027 --stop` ends them all.
+WATCHD_PID=
 cleanup() {
-    pkill -f "revit-webview-watchd[.]py" 2>/dev/null || true
-    WINEPREFIX="$REVIT_PREFIX" "$WINESERVER" -k 2>/dev/null || true
+    [ -z "$WATCHD_PID" ] || kill "$WATCHD_PID" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
 
 # The Wine 12 runtime composes WebView2's surfaces into the WPF host itself
 # (patches 03 and 07). The old X11 reparent watcher, needed on Wine 11.18, is
@@ -245,7 +311,8 @@ trap cleanup EXIT INT TERM HUP
 if [ "${REVIT_WEBVIEW_WATCH:-0}" = 1 ] && [ -x "$WATCHD" ] &&
    ! pgrep -f "revit-webview-watchd[.]py" >/dev/null 2>&1; then
     WINE="$REVIT_WINE" WINE_BUILD="$(dirname "$(dirname "$REVIT_WINE")")" \
-        REVIT_PREFIX="$REVIT_PREFIX" setsid "$WATCHD" >/dev/null 2>&1 &
+        REVIT_PREFIX="$REVIT_PREFIX" setsid "$WATCHD" >/dev/null 2>&1 9>&- &
+    WATCHD_PID=$!
 fi
 
 # vcomp140=builtin: Wine's vcomp bounds threads and avoids OpenMP stalls.
@@ -262,8 +329,5 @@ env WINEPREFIX="$REVIT_PREFIX" WINEDEBUG="$WINEDEBUG" \
     __GL_ALLOW_FXAA_33="$__GL_ALLOW_FXAA_33" \
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="$WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" \
     WINEDLLOVERRIDES="$WINEDLLOVERRIDES" \
-    "$REVIT_WINE" Revit.exe /nosplash "${args[@]}"
-EXIT_CODE=$?
-
-cleanup
-exit "$EXIT_CODE"
+    "$REVIT_WINE" Revit.exe /nosplash "${args[@]}" 9>&- || EXIT_CODE=$?
+exit "${EXIT_CODE:-0}"
