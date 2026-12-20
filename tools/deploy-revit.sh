@@ -64,12 +64,15 @@ revit_running() {
     done
     return 1
 }
-# hold_lock -s|-x FILE: take FILE's flock without waiting and keep it until this
-# script exits, in a helper process: nothing the script starts (a wineserver, say)
-# can keep it afterwards. Works across Flatpak instances, unlike process ids.
+# hold_lock -s|-x FILE: take FILE's flock, waiting up to 2 seconds (a holder that
+# has just ended lets go within a second), and keep it until this script exits, in a
+# helper process: nothing the script starts (a wineserver, say) can keep it
+# afterwards. Works across Flatpak instances, unlike process ids. Status 1: held
+# elsewhere; 2: FILE can't be opened, or no GNU tail to keep it.
 hold_lock() {
-    exec 8>>"$2" || return 1
-    flock -n "$1" 8 || { exec 8>&-; return 1; }
+    tail --pid=$$ --version > /dev/null 2>&1 || return 2
+    exec 8<>"$2" || return 2
+    flock -w 2 "$1" 8 || { exec 8>&-; return 1; }
     tail --pid=$$ -f /dev/null < /dev/null > /dev/null 2>&1 &
     exec 8>&-
 }
@@ -83,10 +86,14 @@ fi
 FRESH=0
 if [ -z "$(ls -A "$PREFIX" 2>/dev/null | grep -vxE '[.]revit-maintenance([.]lock)?')" ]; then FRESH=1; fi
 mkdir -p "$PREFIX"
-# Run from install.sh, which holds the lock; else hold it here (see install.sh).
-if [ -z "${REVIT_MAINTENANCE:-}" ]; then
-    if ! hold_lock -x "$PREFIX/.revit-maintenance.lock"; then
+# Run by install.sh, which holds the lock; else hold it here (see install.sh).
+if [ "${REVIT_MAINTENANCE:-}" != "$PPID" ]; then
+    rc=0; hold_lock -x "$PREFIX/.revit-maintenance.lock" || rc=$?
+    if [ "$rc" -eq 1 ]; then
         echo "error: another install or repair is changing $PREFIX, or Revit is starting; try again when it has finished" >&2
+        exit 1
+    elif [ "$rc" -ne 0 ]; then
+        echo "error: could not lock $PREFIX/.revit-maintenance.lock (is $PREFIX writable? GNU tail is needed)" >&2
         exit 1
     fi
     if revit_running "$PREFIX"; then

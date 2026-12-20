@@ -93,22 +93,30 @@ say() {
     echo "$1"
     [ -t 1 ] || { command -v notify-send >/dev/null 2>&1 && notify-send -a Revit "Revit" "$1" 2>/dev/null; } || true
 }
-# hold_lock -s|-x FILE: take FILE's flock without waiting and keep it until this
-# script exits, in a helper process: nothing the script starts (a wineserver, say)
-# can keep it afterwards. Works across Flatpak instances, unlike process ids.
+# hold_lock -s|-x FILE: take FILE's flock, waiting up to 2 seconds (a holder that
+# has just ended lets go within a second), and keep it until this script exits, in a
+# helper process: nothing the script starts (a wineserver, say) can keep it
+# afterwards. Works across Flatpak instances, unlike process ids. Status 1: held
+# elsewhere; 2: FILE can't be opened, or no GNU tail to keep it.
 hold_lock() {
-    exec 8>>"$2" || return 1
-    flock -n "$1" 8 || { exec 8>&-; return 1; }
+    tail --pid=$$ --version > /dev/null 2>&1 || return 2
+    exec 8<>"$2" || return 2
+    flock -w 2 "$1" 8 || { exec 8>&-; return 1; }
     tail --pid=$$ -f /dev/null < /dev/null > /dev/null 2>&1 &
     exec 8>&-
 }
 # install.sh and deploy-revit.sh hold .revit-maintenance.lock exclusive while they
 # change the prefix; a launcher holds it shared until it exits, so that none of
 # them starts meanwhile. --stop doesn't take it: it can cancel an install.
-if [ "${1:-}" != --stop ] && [ -d "$REVIT_PREFIX" ] &&
-   ! hold_lock -s "$REVIT_PREFIX/.revit-maintenance.lock"; then
-    say "Revit on Linux is installing, updating or repairing Revit; start Revit when that has finished."
-    exit 1
+if [ "${1:-}" != --stop ] && [ -d "$REVIT_PREFIX" ]; then
+    rc=0; hold_lock -s "$REVIT_PREFIX/.revit-maintenance.lock" || rc=$?
+    if [ "$rc" -eq 1 ]; then
+        say "Revit on Linux is installing, updating or repairing Revit; start Revit when that has finished."
+        exit 1
+    elif [ "$rc" -ne 0 ]; then
+        say "Revit can't lock $REVIT_PREFIX/.revit-maintenance.lock (is the prefix writable? GNU tail is needed)."
+        exit 1
+    fi
 fi
 
 # The prefix keeps its registry when the runtime changes (deploy-revit.sh): Wine

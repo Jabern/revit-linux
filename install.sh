@@ -102,27 +102,34 @@ revit_running() {
     done
     return 1
 }
-# hold_lock -s|-x FILE: take FILE's flock without waiting and keep it until this
-# script exits, in a helper process: nothing the script starts (a wineserver, say)
-# can keep it afterwards. Works across Flatpak instances, unlike process ids.
+# hold_lock -s|-x FILE: take FILE's flock, waiting up to 2 seconds (a holder that
+# has just ended lets go within a second), and keep it until this script exits, in a
+# helper process: nothing the script starts (a wineserver, say) can keep it
+# afterwards. Works across Flatpak instances, unlike process ids. Status 1: held
+# elsewhere; 2: FILE can't be opened, or no GNU tail to keep it.
 hold_lock() {
-    exec 8>>"$2" || return 1
-    flock -n "$1" 8 || { exec 8>&-; return 1; }
+    tail --pid=$$ --version > /dev/null 2>&1 || return 2
+    exec 8<>"$2" || return 2
+    flock -w 2 "$1" 8 || { exec 8>&-; return 1; }
     tail --pid=$$ -f /dev/null < /dev/null > /dev/null 2>&1 &
     exec 8>&-
 }
 revit_running "$PREFIX" &&
     fail "Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again"
+[ -z "$MEDIA" ] || [ -f "$MEDIA/x64/RCPCOM/RCPCOM.adix" ] ||
+    fail "$MEDIA does not look like an extracted Revit download (x64/RCPCOM/RCPCOM.adix missing)"
 # Launchers hold .revit-maintenance.lock shared while their Revit runs; holding it
 # exclusive keeps them from starting Revit until this run ends (tools/revit).
 mkdir -p "$PREFIX"
-hold_lock -x "$PREFIX/.revit-maintenance.lock" ||
+rc=0; hold_lock -x "$PREFIX/.revit-maintenance.lock" || rc=$?
+[ "$rc" -ne 1 ] ||
     fail "another install or repair is changing $PREFIX, or Revit is starting; try again when it has finished"
+[ "$rc" -eq 0 ] ||
+    fail "could not lock $PREFIX/.revit-maintenance.lock (is $PREFIX writable? GNU tail is needed)"
 revit_running "$PREFIX" &&   # one started before the lock was taken
     fail "Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again"
-export REVIT_MAINTENANCE=1   # deploy-revit.sh, run from here, is part of this run
-[ -z "$MEDIA" ] || [ -f "$MEDIA/x64/RCPCOM/RCPCOM.adix" ] ||
-    fail "$MEDIA does not look like an extracted Revit download (x64/RCPCOM/RCPCOM.adix missing)"
+# deploy-revit.sh, run by this script, is part of this run: it knows by its parent
+export REVIT_MAINTENANCE=$$
 
 # Identifies the patch set a runtime was built from.
 patchset_id() {

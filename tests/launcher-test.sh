@@ -241,21 +241,39 @@ check "  and the prefix isn't touched" [ "$(cat "$work/pfx/.update-timestamp")" 
 check "  but --stop still runs" bash -c '"$0" --stop < /dev/null > /dev/null 2>&1' "$launcher"
 kill "$maint"; wait "$maint" 2>/dev/null
 
-for f in install.sh tools/deploy-revit.sh; do
+# the installers themselves, run only where they refuse (before changing anything)
+held() {
+    bash -c 'exec 7>>"$0"; flock -x 7; exec sleep 30' "$work/pfx/.revit-maintenance.lock" & maint=$!
+    sleep 0.3
+}
+inst() { timeout 60 "$REPO/install.sh" --prefix "$work/pfx" --wine "$work/bin/wine" < /dev/null > "$work/iout" 2>&1; }
+dep() { timeout 60 "$REPO/tools/deploy-revit.sh" --prefix "$work/pfx" --wine "$work/bin/wine" < /dev/null > "$work/iout" 2>&1; }
+held
+inst; check "install.sh: no install while another one runs" grep -q "another install or repair" "$work/iout"
+dep; check "deploy-revit.sh: no repair while an install runs" grep -q "another install or repair" "$work/iout"
+REVIT_MAINTENANCE=$maint dep
+check "  also with a REVIT_MAINTENANCE that isn't its parent's" grep -q "another install or repair" "$work/iout"
+kill "$maint"; wait "$maint" 2>/dev/null
+start_a
+inst; check "install.sh: no install while a launcher runs Revit" grep -q "Revit is running in" "$work/iout"
+dep; check "deploy-revit.sh: no repair while a launcher runs Revit" grep -q "Revit is running in" "$work/iout"
+pkill -f "$work/launcher-a"; pkill -f "$work/bin/Revit.exe"; sleep 1.5
+
+for f in install.sh tools/deploy-revit.sh tools/revit; do
     sed -n '/^hold_lock() {/,/^}/p' "$REPO/$f" > "$work/hold.sh"
-    take='. "$0"; hold_lock -x "$1"'
-    start_a
-    check "$f: no install while a launcher runs Revit" \
-        bash -c "! bash -c '$take' '$work/hold.sh' '$work/pfx/.revit-maintenance.lock'"
-    pkill -f "$work/launcher-a"; pkill -f "$work/bin/Revit.exe"
-    for _ in $(seq 30); do flock -n -x "$work/pfx/.revit-maintenance.lock" true && break; sleep 0.1; done
-    check "  but once it has ended" bash -c "$take" "$work/hold.sh" "$work/pfx/.revit-maintenance.lock"
-    # what an install leaves running (a wineserver, say) doesn't keep the lock
-    bash -c '. "$0"; hold_lock -x "$1" && { setsid sleep 30 < /dev/null > /dev/null 2>&1 & }' \
-        "$work/hold.sh" "$work/pfx/.revit-maintenance.lock"
+    lock="$work/pfx/.revit-maintenance.lock"
+    # what a script leaves running (a wineserver, say) doesn't keep the lock
+    check "$f: hold_lock takes a free lock" bash -c \
+        '. "$0"; hold_lock -x "$1" || exit 1; setsid sleep 30 < /dev/null > /dev/null 2>&1 & echo $! > "$2"' \
+        "$work/hold.sh" "$lock" "$work/left"
     freed=no
-    for _ in $(seq 30); do flock -n -x "$work/pfx/.revit-maintenance.lock" true && { freed=yes; break; }; sleep 0.1; done
-    check "  and a process an install leaves behind doesn't keep it" [ "$freed" = yes ]
+    for _ in $(seq 30); do flock -n -x "$lock" true && { freed=yes; break; }; sleep 0.1; done
+    check "  and a process its script leaves behind doesn't keep it" [ "$freed" = yes ]
+    kill "$(cat "$work/left")" 2>/dev/null
+    # one script right after another: the helper of the first lets go in time
+    bash -c '. "$0"; hold_lock -x "$1" && sleep 0.3' "$work/hold.sh" "$lock"
+    check "  the next script gets it right after" bash -c '. "$0"; hold_lock -s "$1"' "$work/hold.sh" "$lock"
+    sleep 1.2
 done
 
 REVIT_WINE="$work/none/bin/wine" run --stop; rc=$?
