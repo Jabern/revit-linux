@@ -282,7 +282,7 @@ def app_icon_path():
     """Revit's own icon, read from Revit.exe by deploy-revit.sh, else this app's."""
     for path in (os.path.join(DATA_HOME, "revit-linux", f"revit-{release()}.png"),
                  os.path.join(REPO_DIR, "flatpak", f"{APP_ID}.svg"),
-                 os.path.join(REPO_DIR, "..", "icons/hicolor/scalable/apps", f"{APP_ID}.svg")):
+                 os.path.join(REPO_DIR, "..", "icons/hicolor/256x256/apps", f"{APP_ID}.png")):
         if os.path.isfile(path):
             return path
     return None
