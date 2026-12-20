@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -515,12 +516,20 @@ class Window(Adw.ApplicationWindow):
         log_scroll = Gtk.ScrolledWindow(min_content_height=260, child=self.log_view)
         log_scroll.add_css_class("card")
         box.append(Gtk.Expander(label="Details", child=log_scroll, expanded=self.expert))
+        self.cancel_button = Gtk.Button(label="Cancel", halign=Gtk.Align.CENTER)
+        self.cancel_button.add_css_class("pill")
+        self.cancel_button.connect("clicked", self.on_cancel)
+        box.append(self.cancel_button)
         page = self.page(title, box, "progress")
         page.set_can_pop(False)
         return page
 
     def run_script(self, title, argv, on_done):
         self.log_lines = []
+        self.cancelled = False
+        # in a process group of its own, so that Cancel ends the script and what it started
+        if shutil.which("setsid"):
+            argv = ["setsid", *argv]
         self.nav.push(self.progress_page(title))
         launcher_ = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
         launcher_.unsetenv("WINEDLLOVERRIDES")
@@ -577,12 +586,34 @@ class Window(Adw.ApplicationWindow):
         def done():
             self.reading.cancel()
             tail = "\n".join(l for l in self.log_lines[-8:] if l.strip())
+            if self.cancelled:
+                tail = "Cancelled.\n" + tail
             self.finish(ok, tail, on_done)
             return False
         GLib.timeout_add(500, done)
 
+    def on_cancel(self, *_):
+        """End the running script and every process of its group, then whatever it
+        left running in the prefix (an installer under Wine)."""
+        if self.proc is None or self.cancelled:
+            return
+        self.cancelled = True
+        self.cancel_button.set_sensitive(False)
+        self.step_label.set_label("Cancelling…")
+        pid = int(self.proc.get_identifier())
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            self.proc.send_signal(signal.SIGTERM)
+
+        def stop():
+            subprocess.run([launcher(), "--stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        in_thread(stop, lambda *_: None)
+
     def finish(self, ok, detail, on_done):
         self.proc = None
+        if getattr(self, "cancel_button", None):
+            self.cancel_button.set_visible(False)
         self.spinner.set_visible(False)
         self.bar.set_fraction(1.0 if ok else self.bar.get_fraction())
         on_done(ok, detail)
@@ -1002,7 +1033,7 @@ class Window(Adw.ApplicationWindow):
 
     def do_close_request(self):
         if self.proc is not None:
-            self.toast("Please wait until this step finishes")
+            self.toast("Cancel this step first, or wait until it finishes")
             return True
         return False
 

@@ -99,13 +99,24 @@ class Installer:
     def mark(self, step):
         open(os.path.join(self.state_dir, step + ".done"), "w").close()
 
-    def wineserver_wait(self):
+    def wineserver_wait(self, timeout=600):
+        """Wait for the prefix's processes to end; past TIMEOUT seconds (an installer
+        that hangs, a dialog no one can see) end them, so the install doesn't wait forever."""
         server = os.path.join(os.path.dirname(self.wine), "wineserver")
-        subprocess.run([server, "-w"], env=self.env, check=False)
+        try:
+            subprocess.run([server, "-w"], env=self.env, check=False, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.log(f"Wine processes still running after {timeout // 60} minutes; ending them")
+            subprocess.run([server, "-k"], env=self.env, check=False)
 
-    def run_wine(self, *args, ok=(0,), cwd=None):
-        r = subprocess.run([self.wine, *args], env=self.env, cwd=cwd,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def run_wine(self, *args, ok=(0,), cwd=None, timeout=1800):
+        try:
+            r = subprocess.run([self.wine, *args], env=self.env, cwd=cwd, timeout=timeout,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            self.wineserver_wait(timeout=1)
+            raise SystemExit(f"error: '{os.path.basename(args[0])}' did not finish within "
+                             f"{timeout // 60} minutes")
         self.wineserver_wait()
         if r.returncode not in ok:
             raise SystemExit(f"error: '{os.path.basename(args[0])}' failed with exit code {r.returncode}")
