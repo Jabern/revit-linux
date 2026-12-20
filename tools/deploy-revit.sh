@@ -128,8 +128,13 @@ for candidate in "$(dirname "$WINE_BIN")/../share/wine/wine.inf" \
     if [ -f "$candidate" ]; then WINE_INF="$candidate"; break; fi
 done
 stamp="$(tr -d '\r' < "$PREFIX/.update-timestamp" 2>/dev/null || true)"
-if [ ! -d "$PREFIX/drive_c" ]; then
+# .revit-linux-creating is there while `wineboot -i` runs: a prefix whose creation
+# was interrupted is created again. It then becomes .revit-linux-created, which also
+# tells the setup app's Uninstall that this project made the prefix.
+CREATING="$PREFIX/.revit-linux-creating"
+if [ ! -d "$PREFIX/drive_c" ] || [ -f "$CREATING" ]; then
     step "Creating Wine prefix $PREFIX"
+    mkdir -p "$PREFIX" && : > "$CREATING"
     # wineboot installs Wine Mono and Gecko into a new prefix (the tested prefix has
     # Mono). Staged in Wine's cache, they install without a download prompt, which
     # without a display would wait for an answer that never comes.
@@ -143,6 +148,8 @@ wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi 26cecc47706b091908f7f814bddb074c61be
 wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f
 ADDONS
     "$WINE_BIN" wineboot -i
+    timeout 600 "$WINESERVER_BIN" -w 2>/dev/null || true
+    mv -f "$CREATING" "$PREFIX/.revit-linux-created"
 elif [ -n "$WINE_INF" ] && [ "$stamp" = "$(stat -c %Y "$WINE_INF")" ]; then
     step "Wine prefix is up to date"
 elif [ "$UPDATE_PREFIX" -eq 1 ]; then

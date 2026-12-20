@@ -849,11 +849,16 @@ class Window(Adw.ApplicationWindow):
         in_thread(stop, done)
 
     def uninstall_targets(self):
-        """Only paths this project created: its Wine prefix (not a shared one from a
-        terminal install), its runtime and its files."""
-        targets = []
-        if read_config().get("REVIT_PREFIX_SHARED") != "1" and os.path.isdir(os.path.join(prefix(), "drive_c")):
-            targets.append(prefix())
+        """Only paths this project created: its Wine prefix (marked by deploy-revit.sh
+        when it made it; not a shared one from a terminal install, nor one that was
+        there before), its runtime and its files. Returns (targets, kept): kept are
+        the prefix and paths outside the home folder, which are left alone."""
+        targets, kept = [], []
+        pfx = prefix()
+        if read_config().get("REVIT_PREFIX_SHARED") != "1" and os.path.isdir(os.path.join(pfx, "drive_c")):
+            ours = os.path.exists(os.path.join(pfx, ".revit-linux-created")) or \
+                (IN_FLATPAK and os.path.realpath(pfx) == os.path.realpath(default_prefix()))
+            (targets if ours else kept).append(pfx)
         runtime = os.path.dirname(os.path.dirname(wine_path()))
         if os.path.exists(os.path.join(runtime, ".revit-linux-runtime")) or os.path.basename(runtime) == "wine-revit":
             targets.append(runtime)
@@ -871,7 +876,9 @@ class Window(Adw.ApplicationWindow):
             targets += [os.path.join(apps, n) for n in (f"revit-{release()}.desktop", "revit-signin-handler.desktop")]
             targets += [os.path.join(DATA_HOME, "icons/hicolor/256x256/apps", f"revit-{release()}.png"),
                         os.path.join(DATA_HOME, "mime/packages/revit-linux.xml")]
-        return self.safe_targets(targets)
+        safe = self.safe_targets(targets)
+        kept += [t for t in targets if t not in safe and os.path.lexists(t)]
+        return safe, kept
 
     @staticmethod
     def safe_targets(targets):
@@ -883,12 +890,15 @@ class Window(Adw.ApplicationWindow):
         return safe
 
     def on_uninstall(self, *_):
-        targets = self.uninstall_targets()
+        targets, kept = self.uninstall_targets()
         shared = read_config().get("REVIT_PREFIX_SHARED") == "1"
         body = "This removes Revit, its settings and the Windows environment it runs in:\n\n" + "\n".join(targets)
         if shared:
             body = ("This app stops using the Revit installed from a terminal; that Revit stays. "
                     "It removes this app's own files:\n\n" + "\n".join(targets))
+        if kept:
+            body += ("\n\nNot made by this app, so left as they are; remove them yourself if you "
+                     "no longer need them:\n\n" + "\n".join(kept))
         dialog = Adw.AlertDialog(heading="Uninstall Revit?",
                                  body=body + "\n\nYour own projects in Documents are not touched.")
         dialog.add_response("cancel", "Cancel")
@@ -900,9 +910,14 @@ class Window(Adw.ApplicationWindow):
             if dlg.choose_finish(res) != "remove":
                 return
             try:
-                subprocess.run([launcher(), "--stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                stopped = subprocess.run([launcher(), "--stop"], stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, timeout=60).returncode == 0
             except (OSError, subprocess.SubprocessError):
-                pass
+                stopped = not os.path.exists(launcher())
+            if not stopped:
+                self.show_failure("Revit could not be stopped",
+                                  "Close Revit, then uninstall again. Nothing was removed.")
+                return
             self.remove_targets(targets)
             self.show_start()
             self.toast("Revit was uninstalled")

@@ -102,7 +102,13 @@ fi
 case "${1:-}" in
     --stop)
         pkill -f "revit-webview-watchd[.]py" 2>/dev/null || true
-        "$WINESERVER" -k 2>/dev/null || true
+        out="$("$WINESERVER" -k 2>&1)" || true
+        if [[ "$out" == *"another PID namespace"* ]]; then
+            # started in another Flatpak instance without a broker: unreachable from here
+            echo "error: Revit runs in another instance that can't be stopped from here; close it from its window" >&2
+            exit 1
+        fi
+        timeout 30 "$WINESERVER" -w 2>/dev/null || true
         echo "Revit prefix stopped."
         exit 0 ;;
     --winecfg)
