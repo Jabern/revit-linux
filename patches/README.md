@@ -44,13 +44,13 @@ Patches for Wine 12.0-rc1, applied in filename order with `patch -p1 -N`.
 | `44-riched20-tom-textrange` | TOM tab stops and `Expand`/`Move` range operations, for Revit's text engine on Wine's builtin RichEdit. |
 | `45-win32u-cross-process-cursor` | Cursor updates forwarded to the process that owns the cursor (WebView2). |
 | `46-ole32-revokedragdrop-other-process` | `RevokeDragDrop` on another process's window is refused instead of crashing Revit when Home loads. |
-| `47-ntdll-getprocaddress-without-loader-lock` | `GetProcAddress` doesn't wait for the loader lock for a plain export, as on Windows. Fixes a hang when a model opens. |
+| `47-ntdll-getprocaddress-without-loader-lock` | `GetProcAddress` doesn't wait for the loader lock for a plain export of a loaded module, as on Windows. Fixes a hang when a model opens. |
 | `48-ntdll-actctx-config-probing-path` | Assemblies are also looked up in the folders named by the `.exe.config` `<probing privatePath>`. Needed by the web installer's inner `Setup.exe`. |
 | `49-wintrust-blob-signatures-rfc3161-time` | `WinVerifyTrust` on in-memory signatures and RFC 3161 timestamps, so Autodesk packages signed with since-expired certificates verify. |
 | `50-kernelbase-regloadappkey-regf-hives` | `RegLoadAppKey` on the registry hive files inside Autodesk's packages, also while another process has them open. |
 | `51-msxml3-xmllite-utf8-chunk-boundary` | A UTF-8 character split across two reads of an XML file is kept whole (non-English names in package indexes). |
 | `52-winex11-native-child-windows` | X windows of hidden child windows are hidden too, for drawing and input; the top-level window keeps focus when X focus moves into an embedded window. Without it, Revit's hidden Home page took every click once a model was open. Needed by WebView2-Linux. |
-| `53-ntdll-loader-lock-thread-exit` | A thread exiting while another runs thread-detach notifications no longer waits forever for the loader lock, and more lookups skip the lock, as on Windows. Fixes Revit staying in memory after closing with a model open. |
+| `53-ntdll-loader-lock-thread-exit` | A thread exiting while another runs thread-detach notifications gives up waiting for the loader lock after 1 s and exits without its detach notifications, instead of waiting forever. More lookups of loaded modules skip the lock, as on Windows. Fixes Revit staying in memory after closing with a model open. |
 | `54-win32u-gpu-memory-size-dword` | The 32-bit GPU memory size in the registry is capped at 4 GiB - 1 instead of wrapping to 0 on 8 GiB cards, so WPF uses hardware rendering. |
 
 
