@@ -46,14 +46,50 @@ revit_running() {
     done
     return 1
 }
+# maintenance_pid PREFIX: the install.sh or deploy-revit.sh that is changing PREFIX,
+# from its .revit-maintenance; nothing when there is none (or it is our own run).
+maintenance_pid() {
+    local pid
+    pid="$(cat "$1/.revit-maintenance" 2>/dev/null)" || return 1
+    [ -n "$pid" ] && [ "$pid" != "$$" ] && [ "$pid" != "${REVIT_MAINTENANCE:-}" ] || return 1
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE 'install\.sh|deploy-revit\.sh' || return 1
+    echo "$pid"
+}
 if revit_running "$PREFIX"; then
     echo "error: Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again" >&2
     exit 1
 fi
+if [ -n "$(maintenance_pid "$PREFIX")" ]; then
+    echo "error: another install or repair is changing $PREFIX; try again when it has finished" >&2
+    exit 1
+fi
+# A prefix this project makes: the folder didn't exist or was empty (install.sh's
+# marker aside). Only such a prefix is marked .revit-linux-created, which lets the
+# setup app's Uninstall remove it.
+FRESH=0
+if [ -z "$(ls -A "$PREFIX" 2>/dev/null | grep -vxF .revit-maintenance)" ]; then FRESH=1; fi
+mkdir -p "$PREFIX"
+OWN_MAINTENANCE=0
+if [ -z "${REVIT_MAINTENANCE:-}" ]; then
+    echo "$$" > "$PREFIX/.revit-maintenance"
+    OWN_MAINTENANCE=1
+fi
+REG=""
+cleanup() {
+    [ -z "$REG" ] || rm -f "$REG"
+    [ "$OWN_MAINTENANCE" -eq 0 ] || rm -f "$PREFIX/.revit-maintenance"
+}
+trap cleanup EXIT
 
 WINESERVER_BIN="$(dirname "$WINE_BIN")/wineserver"
 export WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEARCH=win64
 unset WINEDLLOVERRIDES
+# Revit's helpers (licensing, sign-in) outlive Revit; end them before their files
+# and settings change. Revit itself isn't running (checked above).
+if [ -d "$PREFIX/drive_c" ]; then
+    "$WINESERVER_BIN" -k 2>/dev/null || true
+    timeout 30 "$WINESERVER_BIN" -w 2>/dev/null || true
+fi
 RELEASE=2027
 REVIT_DIR="$PREFIX/drive_c/Program Files/Autodesk/Revit $RELEASE"
 
@@ -134,7 +170,9 @@ stamp="$(tr -d '\r' < "$PREFIX/.update-timestamp" 2>/dev/null || true)"
 CREATING="$PREFIX/.revit-linux-creating"
 if [ ! -d "$PREFIX/drive_c" ] || [ -f "$CREATING" ]; then
     step "Creating Wine prefix $PREFIX"
-    mkdir -p "$PREFIX" && : > "$CREATING"
+    # an interrupted creation goes on with what was known when it started
+    if [ -f "$CREATING" ]; then FRESH="$(cat "$CREATING" 2>/dev/null)"; fi
+    echo "${FRESH:-0}" > "$CREATING"
     # wineboot installs Wine Mono and Gecko into a new prefix (the tested prefix has
     # Mono). Staged in Wine's cache, they install without a download prompt, which
     # without a display would wait for an answer that never comes.
@@ -147,14 +185,19 @@ wine-mono/11.3.0/wine-mono-11.3.0-x86.msi df2dfc1665c2511882e7cabd56eafd0c0a3d94
 wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi 26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6
 wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f
 ADDONS
-    "$WINE_BIN" wineboot -i
+    timeout 900 "$WINE_BIN" wineboot -i ||
+        { echo "error: creating the Wine prefix did not finish; run this again" >&2; exit 1; }
     timeout 600 "$WINESERVER_BIN" -w 2>/dev/null || true
-    mv -f "$CREATING" "$PREFIX/.revit-linux-created"
+    if [ "${FRESH:-0}" = 1 ]; then
+        mv -f "$CREATING" "$PREFIX/.revit-linux-created"
+    else
+        rm -f "$CREATING"
+    fi
 elif [ -n "$WINE_INF" ] && [ "$stamp" = "$(stat -c %Y "$WINE_INF")" ]; then
     step "Wine prefix is up to date"
 elif [ "$UPDATE_PREFIX" -eq 1 ]; then
     step "Updating Wine prefix $PREFIX (forced)"
-    "$WINE_BIN" wineboot -u
+    timeout 900 "$WINE_BIN" wineboot -u || echo "warning: the prefix update did not finish" >&2
 else
     step "Keeping the existing prefix registry (use --update-prefix to force an update)"
     [ -n "$WINE_INF" ] && printf '%s' "$(stat -c %Y "$WINE_INF")" > "$PREFIX/.update-timestamp"
@@ -180,7 +223,6 @@ fi
 if [ -n "${FLATPAK_ID:-}" ]; then OPEN_URL=/app/bin/revit-open-url; else OPEN_URL="$BIN_DIR/revit-open-url"; fi
 
 REG="$(mktemp --suffix=.reg)"
-trap 'rm -f "$REG"' EXIT
 {
     echo 'Windows Registry Editor Version 5.00'
     echo
@@ -231,7 +273,8 @@ trap 'rm -f "$REG"' EXIT
     echo
 } > "$REG"
 step "Applying font and DLL configuration"
-"$WINE_BIN" regedit /S "$REG"
+timeout 300 "$WINE_BIN" regedit /S "$REG" ||
+    { echo "error: applying the registry settings did not finish; run this again" >&2; exit 1; }
 
 step "Installing DXVK $DXVK_VERSION"
 DXVK_TARBALL="$CACHE_DIR/dxvk-$DXVK_VERSION.tar.gz"

@@ -84,8 +84,25 @@ revit_running() {
     done
     return 1
 }
+# maintenance_pid PREFIX: the install.sh or deploy-revit.sh that is changing PREFIX,
+# from its .revit-maintenance; nothing when there is none (or it is our own run).
+maintenance_pid() {
+    local pid
+    pid="$(cat "$1/.revit-maintenance" 2>/dev/null)" || return 1
+    [ -n "$pid" ] && [ "$pid" != "$$" ] && [ "$pid" != "${REVIT_MAINTENANCE:-}" ] || return 1
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE 'install\.sh|deploy-revit\.sh' || return 1
+    echo "$pid"
+}
 revit_running "$PREFIX" &&
     fail "Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again"
+[ -z "$(maintenance_pid "$PREFIX")" ] ||
+    fail "another install or repair is changing $PREFIX; try again when it has finished"
+# While this runs, the launcher doesn't start Revit in the prefix (tools/revit), and
+# deploy-revit.sh, which this runs, knows the marker is ours.
+mkdir -p "$PREFIX"
+echo "$$" > "$PREFIX/.revit-maintenance"
+trap 'rm -f "$PREFIX/.revit-maintenance"' EXIT
+export REVIT_MAINTENANCE=$$
 [ -z "$MEDIA" ] || [ -f "$MEDIA/x64/RCPCOM/RCPCOM.adix" ] ||
     fail "$MEDIA does not look like an extracted Revit download (x64/RCPCOM/RCPCOM.adix missing)"
 
@@ -204,6 +221,15 @@ build_runtime() {
 # swap_runtime NEW: make NEW the installed runtime with two renames.
 swap_runtime() {
     local old="$RUNTIME_DIR.old.$$"
+    # checked again: a build takes long enough for someone to start Revit meanwhile
+    revit_running "$PREFIX" &&
+        fail "Revit was started in $PREFIX during the update; close it, then run the update again"
+    # Revit's helpers (licensing, sign-in) may still run on the old runtime; end them
+    # before it goes, so that the new runtime doesn't meet an older wineserver.
+    if [ -x "$RUNTIME_DIR/bin/wineserver" ] && [ -d "$PREFIX/drive_c" ]; then
+        WINEPREFIX="$PREFIX" "$RUNTIME_DIR/bin/wineserver" -k 2>/dev/null || true
+        WINEPREFIX="$PREFIX" timeout 30 "$RUNTIME_DIR/bin/wineserver" -w 2>/dev/null || true
+    fi
     mkdir -p "$(dirname "$RUNTIME_DIR")"
     [ ! -e "$RUNTIME_DIR" ] || mv "$RUNTIME_DIR" "$old"
     mv "$1" "$RUNTIME_DIR" || { [ ! -e "$old" ] || mv "$old" "$RUNTIME_DIR"; fail "could not install the Wine runtime"; }
