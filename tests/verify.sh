@@ -7,10 +7,14 @@ cd "$REPO"
 
 echo "== shell syntax =="
 bash -n install.sh tools/deploy-revit.sh tools/revit tools/revit-signin-handler tools/revit-open-url \
-    tests/setup-test.sh flatpak/*.sh
+    tests/setup-test.sh tests/launcher-test.sh flatpak/*.sh
 
 echo "== python syntax =="
 python3 -m py_compile tools/*.py
+
+echo "== launcher, config, package extraction and Uninstall =="
+tests/launcher-test.sh
+python3 -I tests/python-test.py
 
 echo "== Flatpak metadata =="
 if command -v desktop-file-validate >/dev/null && command -v appstreamcli >/dev/null; then
