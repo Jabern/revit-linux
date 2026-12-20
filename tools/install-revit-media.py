@@ -99,8 +99,10 @@ def revit_running(prefix):
         finally:
             os.close(fd)
     want = os.path.realpath(prefix)
-    # Wine's own rule: WINEPREFIX, else $HOME/.wine. Wine names the process as it
-    # was started, so revit.exe counts too.
+    # Wine's own rule: WINEPREFIX, else $HOME/.wine, else the user's home; the
+    # fallback only for a Wine process (one that maps ntdll.so). Wine names the
+    # process as it was started, so revit.exe counts too.
+    import pwd
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             if os.stat(f"/proc/{pid}").st_uid != os.getuid():
@@ -108,12 +110,30 @@ def revit_running(prefix):
             with open(f"/proc/{pid}/comm") as f:
                 if f.read().strip().lower() != "revit.exe":
                     continue
-            with open(f"/proc/{pid}/environ", "rb") as f:
-                env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if b"=" in v)
         except OSError:
             continue
-        have = env.get(b"WINEPREFIX") or (env[b"HOME"] + b"/.wine" if env.get(b"HOME") else None)
-        if have and os.path.realpath(os.fsdecode(have)) == want:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = {}
+                for v in f.read().split(b"\0"):
+                    if b"=" in v:
+                        k, _, val = v.partition(b"=")
+                        env.setdefault(k, val)
+        except OSError:
+            if os.path.exists(f"/proc/{pid}"):
+                return True   # may be this prefix's
+            continue
+        have = env.get(b"WINEPREFIX")
+        if not have:
+            try:
+                with open(f"/proc/{pid}/maps", "rb") as f:
+                    if not any(l.rstrip().endswith(b"/ntdll.so") for l in f):
+                        continue
+            except OSError:
+                continue
+            home = env.get(b"HOME") or os.fsencode(pwd.getpwuid(os.getuid()).pw_dir)
+            have = home + b"/.wine"
+        if os.path.realpath(os.fsdecode(have)) == want:
             return True
     return False
 

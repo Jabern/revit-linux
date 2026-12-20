@@ -137,36 +137,97 @@ DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 PATH="$work/nodialog" run
 check "  without a window, kept when no one can be asked" [ "$(revit_pids)" = "$lone" ]
 pkill -f "$work/bin/Revit.exe"; sleep 1
 
-# a Revit started some other way: as revit.exe, no WINEPREFIX, the prefix at ~/.wine
-mkdir -p "$work/other/home" "$work/other/bin"
-ln -s "$work/pfx" "$work/other/home/.wine"
+# Revits started some other way: as revit.exe, without WINEPREFIX. Wine's rule
+# puts such a process in $HOME/.wine; only a Wine process (one that maps
+# ntdll.so) is taken for one, so the stand-ins preload a library named ntdll.so.
+zlib="$(ldconfig -p 2>/dev/null | awk '/libz[.]so[.]1 .*x86-64/ {print $NF; exit}')"
+mkdir -p "$work/other/lib" "$work/other/bin" "$work/other/here/home" "$work/other/elsewhere/home" \
+    "$work/other/elsewhere/pfx"
+cp "$zlib" "$work/other/lib/ntdll.so"
 cp "$(command -v sleep)" "$work/other/bin/revit.exe"
-(env -u WINEPREFIX HOME="$work/other/home" setsid "$work/other/bin/revit.exe" 600 \
-    < /dev/null > /dev/null 2>&1 &)
-sleep 0.5
-plain="$(pgrep -f "$work/other/bin/revit[.]exe")"
-: > "$work/log"
-DISPLAY=:99 XPROP_MODE=revit run; rc=$?
-check "a Revit run as revit.exe from ~/.wine counts as running" bash -c "! grep -q 'wine Revit.exe' '$work/log'"
-check "  and is kept" kill -0 "$plain"
-for f in install.sh tools/deploy-revit.sh; do
-    { sed -n '/^process_prefix() {/,/^}/p' "$REPO/$f"
-      sed -n '/^revit_running() {/,/^}/p' "$REPO/$f"; } > "$work/running.sh"
-    check "  $f sees it" bash -c '. "$0"; revit_running "$1"' "$work/running.sh" "$work/pfx"
-done
-for f in tools/revit-on-linux.py tools/install-revit-media.py; do
-    check "  $f sees it" python3 -I -c '
+ln -s "$work/pfx" "$work/other/here/home/.wine"
+ln -s "$work/other/elsewhere/pfx" "$work/other/elsewhere/home/.wine"
+# plain_revit HOME [wine]: start a stand-in; with "wine" it maps ntdll.so
+plain_revit() {
+    local pre=""; [ "${2:-}" = wine ] && pre="$work/other/lib/ntdll.so"
+    env -u WINEPREFIX HOME="$1" LD_PRELOAD="$pre" setsid "$work/other/bin/revit.exe" 600 \
+        < /dev/null > /dev/null 2>&1 &
+    sleep 0.5
+}
+plain_pids() { pgrep -f "$work/other/bin/revit[.]exe"; }
+installers_see() {   # status 0 when every installer copy counts a Revit in PREFIX
+    local f
+    for f in install.sh tools/deploy-revit.sh; do
+        { sed -n '/^process_prefix() {/,/^}/p' "$REPO/$f"
+          sed -n '/^revit_running() {/,/^}/p' "$REPO/$f"; } > "$work/running.sh"
+        bash -c 'set -euo pipefail; . "$0"; revit_running "$1"' "$work/running.sh" "$1" || return 1
+    done
+    for f in tools/revit-on-linux.py tools/install-revit-media.py; do
+        python3 -I -c '
 import ast, os, sys
 src = open(sys.argv[1]).read()
 fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "revit_running")
 ns = {"os": os}; exec(compile(ast.Module([fn], []), sys.argv[1], "exec"), ns)
-sys.exit(0 if ns["revit_running"](sys.argv[2]) else 1)' "$REPO/$f" "$work/pfx"
-done
-kill "$plain"; sleep 0.5
-for f in install.sh tools/deploy-revit.sh; do
-    { sed -n '/^process_prefix() {/,/^}/p' "$REPO/$f"
-      sed -n '/^revit_running() {/,/^}/p' "$REPO/$f"; } > "$work/running.sh"
-    check "  $f: not running once it ends" bash -c '. "$0"; ! revit_running "$1"' "$work/running.sh" "$work/pfx"
+sys.exit(0 if ns["revit_running"](sys.argv[2]) else 1)' "$REPO/$f" "$1" || return 1
+    done
+}
+installers_miss() {  # status 0 when no installer copy counts a Revit in PREFIX
+    local f
+    for f in install.sh tools/deploy-revit.sh; do
+        { sed -n '/^process_prefix() {/,/^}/p' "$REPO/$f"
+          sed -n '/^revit_running() {/,/^}/p' "$REPO/$f"; } > "$work/running.sh"
+        ! bash -c 'set -euo pipefail; . "$0"; revit_running "$1"' "$work/running.sh" "$1" || return 1
+    done
+    for f in tools/revit-on-linux.py tools/install-revit-media.py; do
+        ! python3 -I -c '
+import ast, os, sys
+src = open(sys.argv[1]).read()
+fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "revit_running")
+ns = {"os": os}; exec(compile(ast.Module([fn], []), sys.argv[1], "exec"), ns)
+sys.exit(0 if ns["revit_running"](sys.argv[2]) else 1)' "$REPO/$f" "$1" || return 1
+    done
+}
+
+if [ -z "$zlib" ]; then
+    bad "no libz.so.1 to stand in for ntdll.so"
+else
+    plain_revit "$work/other/here/home" wine
+    plain="$(plain_pids)"
+    : > "$work/log"
+    DISPLAY=:99 XPROP_MODE=revit run; rc=$?
+    check "a Wine revit.exe from ~/.wine counts as running" bash -c "! grep -q 'wine Revit.exe' '$work/log'"
+    check "  and the launch exits 0" [ "$rc" = 0 ]
+    check "  every installer copy sees it" installers_see "$work/pfx"
+    check "  none counts it for another prefix" installers_miss "$work/other/elsewhere/pfx"
+    kill "$plain"; sleep 0.5
+    check "  none counts it once it ends" installers_miss "$work/pfx"
+
+    plain_revit "$work/other/here/home"
+    check "a revit.exe that isn't Wine is not taken for ~/.wine's" installers_miss "$work/pfx"
+    pkill -f "$work/other/bin/revit[.]exe"; sleep 0.5
+
+    # a stale Revit here, then a Wine revit.exe of another prefix with a higher pid
+    orphan; sleep 0.5
+    old="$(revit_pids)"
+    plain_revit "$work/other/elsewhere/home" wine
+    other="$(plain_pids)"
+    : > "$work/log"
+    DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 ZENITY_ANSWER=yes \
+        setsid "$launcher" < /dev/null > "$work/out" 2>&1 & la=$!
+    for _ in $(seq 150); do grep -q 'wine Revit.exe' "$work/log" && break; sleep 0.1; done
+    check "a stale Revit is ended while another prefix runs one" bash -c "! kill -0 $old 2>/dev/null"
+    check "  the other prefix's is kept" kill -0 "$other"
+    check "  and Revit starts again" grep -q 'wine Revit.exe' "$work/log"
+    kill "$la" 2>/dev/null
+    pkill -f "$work/other/bin/revit[.]exe"; pkill -f "$work/bin/Revit.exe"; pkill -f "$work/launcher-a"; sleep 1
+fi
+for f in install.sh tools/deploy-revit.sh tools/revit; do
+    sed -n '/^process_prefix() {/,/^}/p' "$REPO/$f" > "$work/pp.sh"
+    sleep 30 & me=$!
+    got="$(env -i LD_PRELOAD="$work/other/lib/ntdll.so" bash -c 'exec -a revit.exe sleep 30' & p=$!; sleep 0.3
+           bash -c '. "$0"; process_prefix "$1"' "$work/pp.sh" "$p"; kill "$p")"
+    kill "$me"
+    check "$f: without HOME, the passwd home's .wine" [ "$got" = "$(getent passwd "$(id -u)" | cut -d: -f6)/.wine" ]
 done
 
 bash -c 'exec -a install.sh sleep 30' & maint=$!

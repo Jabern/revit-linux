@@ -71,26 +71,34 @@ if [ -z "$PREFIX" ]; then
     PREFIX="${PREFIX:-$HOME/.wine-revit}"
 fi
 PREFIX="$(readlink -m "$PREFIX")"
-# process_prefix PID: the Wine prefix a process runs in, by Wine's rule.
+# process_prefix PID: the Wine prefix a process runs in, by Wine's rule: WINEPREFIX,
+# else $HOME/.wine, else the user's home from passwd. The fallback applies only to
+# a Wine process (one that maps ntdll.so). Status 1 when its environment can't be read.
 process_prefix() {
     local env have home
-    env="$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null)" || return 0
-    have="$(sed -n 's/^WINEPREFIX=//p' <<< "$env")"
-    home="$(sed -n 's/^HOME=//p' <<< "$env")"
-    [ -n "$have" ] && { echo "$have"; return; }
-    [ -n "$home" ] && echo "$home/.wine"
+    env="$(tr '\0' '\n' 2>/dev/null < "/proc/$1/environ")" || return 1
+    have="$(sed -n '/^WINEPREFIX=/{s///p;q}' <<< "$env")"
+    [ -n "$have" ] && { echo "$have"; return 0; }
+    grep -q '/ntdll[.]so$' "/proc/$1/maps" 2>/dev/null || return 0
+    home="$(sed -n '/^HOME=/{s///p;q}' <<< "$env")"
+    [ -n "$home" ] || home="$(getent passwd "$(id -u)" | cut -d: -f6)"
+    echo "$home/.wine"
 }
 # revit_running PREFIX: whether Revit runs in PREFIX. Its launcher (tools/revit)
 # holds the prefix's lock while Revit runs, also from another Flatpak instance; a
 # Revit started some other way shows as a process of the prefix.
 revit_running() {
-    local lock="$1/.revit-launcher.lock" want pid have
+    local lock="$1/.revit-launcher.lock" want dir comm prefix
     if [ -f "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then return 0; fi
     want="$(readlink -m "$1")"
-    # Wine's own rule: WINEPREFIX, else $HOME/.wine. Wine names the process as it
-    # was started, so revit.exe counts too.
-    for pid in $(pgrep -U "$(id -u)" -i -x Revit.exe 2>/dev/null); do
-        [ "$(readlink -m "$(process_prefix "$pid")")" = "$want" ] && return 0
+    # Wine names the process as it was started, so revit.exe counts too.
+    for dir in /proc/[0-9]*; do
+        [ -O "$dir" ] || continue
+        read -r comm 2>/dev/null < "$dir/comm" || continue
+        [ "${comm,,}" = revit.exe ] || continue
+        # an environment that can't be read may be this prefix's: count it
+        prefix="$(process_prefix "${dir#/proc/}")" || { [ -e "$dir" ] || continue; return 0; }
+        [ "$(readlink -m "$prefix")" = "$want" ] && return 0
     done
     return 1
 }

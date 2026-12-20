@@ -151,14 +151,18 @@ for arg in "$@"; do
     fi
 done
 
-# process_prefix PID: the Wine prefix a process runs in, by Wine's rule.
+# process_prefix PID: the Wine prefix a process runs in, by Wine's rule: WINEPREFIX,
+# else $HOME/.wine, else the user's home from passwd. The fallback applies only to
+# a Wine process (one that maps ntdll.so). Status 1 when its environment can't be read.
 process_prefix() {
     local env have home
-    env="$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null)" || return 0
-    have="$(sed -n 's/^WINEPREFIX=//p' <<< "$env")"
-    home="$(sed -n 's/^HOME=//p' <<< "$env")"
-    [ -n "$have" ] && { echo "$have"; return; }
-    [ -n "$home" ] && echo "$home/.wine"
+    env="$(tr '\0' '\n' 2>/dev/null < "/proc/$1/environ")" || return 1
+    have="$(sed -n '/^WINEPREFIX=/{s///p;q}' <<< "$env")"
+    [ -n "$have" ] && { echo "$have"; return 0; }
+    grep -q '/ntdll[.]so$' "/proc/$1/maps" 2>/dev/null || return 0
+    home="$(sed -n '/^HOME=/{s///p;q}' <<< "$env")"
+    [ -n "$home" ] || home="$(getent passwd "$(id -u)" | cut -d: -f6)"
+    echo "$home/.wine"
 }
 # prefix_pids PGREP-ARGS...: matching processes that run in this prefix
 # (Wine names a process as it was started, so Revit is matched with -i).
@@ -166,8 +170,10 @@ prefix_pids() {
     local pid want
     want="$(readlink -m "$REVIT_PREFIX")"
     for pid in $(pgrep -U "$(id -u)" "$@" 2>/dev/null); do
+        # one whose environment can't be read is not counted: these are ended
         [ "$(readlink -m "$(process_prefix "$pid")")" = "$want" ] && echo "$pid"
     done
+    return 0
 }
 # revit_windows PID...: "yes" when one of them, or any Revit, shows a window; "no"
 # only when the window list could be read and holds none; else "unknown". A Revit
@@ -192,7 +198,7 @@ revit_windows() {
 # "live" otherwise. Nothing is ended because of a guess.
 revit_state() {
     local pids pid age
-    pids="$(prefix_pids -i -x Revit.exe)"
+    pids="$(prefix_pids -i -x 'Revit[.]exe')"
     [ -n "$pids" ] || { echo none; return; }
     for pid in $pids; do
         age="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')"
@@ -225,7 +231,7 @@ open_in_running() {
     local i
     for i in $(seq 120); do   # a Revit that is still starting can't take documents yet
         # shellcheck disable=SC2046
-        [ "$(revit_windows $(prefix_pids -i -x Revit.exe))" != no ] && break
+        [ "$(revit_windows $(prefix_pids -i -x 'Revit[.]exe'))" != no ] && break
         sleep 1
     done
     say "Revit is already running. Opening the document in that session..."
@@ -238,7 +244,7 @@ open_in_running() {
 # later, so it only counts for the same Revit, still without a window.
 end_stale() {
     local rc=0 asked now
-    asked="$(prefix_pids -i -x Revit.exe | sort)"
+    asked="$(prefix_pids -i -x 'Revit[.]exe' | sort)"
     ask "Revit is running without a window. End it and start Revit again? Unsaved changes in it are lost." || rc=$?
     if [ "$rc" -eq 2 ]; then
         if [ ${#args[@]} -gt 0 ]; then open_in_running; exit 0; fi
@@ -249,7 +255,7 @@ end_stale() {
         say "Revit was left running."
         exit 0
     fi
-    now="$(prefix_pids -i -x Revit.exe | sort)"
+    now="$(prefix_pids -i -x 'Revit[.]exe' | sort)"
     [ -n "$now" ] || return 0
     if [ "$now" != "$asked" ] || [ "$(revit_state)" != stale ]; then
         say "Revit changed while you were asked, so nothing was ended."
@@ -258,7 +264,7 @@ end_stale() {
     fi
     # shellcheck disable=SC2086
     kill $now 2>/dev/null || true
-    for _ in $(seq 10); do [ -n "$(prefix_pids -i -x Revit.exe)" ] || return 0; sleep 1; done
+    for _ in $(seq 10); do [ -n "$(prefix_pids -i -x 'Revit[.]exe')" ] || return 0; sleep 1; done
     # shellcheck disable=SC2086
     kill -9 $now 2>/dev/null || true
 }
