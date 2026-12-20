@@ -6,11 +6,9 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <description>
-    <p>Revit on Linux sets up Autodesk Revit 2027 with a patched Wine and DXVK, from the
-    Revit download you get from your Autodesk account. It checks your computer, installs
-    Revit step by step and keeps it working: open Revit, check for updates, repair the
-    setup or uninstall it. An expert mode gives direct access to the Wine environment.</p>
-    <p>Experimental. Not affiliated with Autodesk, Inc. Revit requires a valid license.</p>
+    <p>Installs Autodesk Revit 2027 from your own Autodesk download and runs it with a
+    patched Wine and DXVK. It can also update, repair and uninstall the installation.</p>
+    <p>Experimental. Not affiliated with Autodesk. You need your own Revit license.</p>
   </description>
   <launchable type="desktop-id">io.github.jabern.RevitOnLinux.desktop</launchable>
   <url type="homepage">https://github.com/Jabern/revit-linux</url>
