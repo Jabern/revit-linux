@@ -33,6 +33,24 @@ while [[ $# -gt 0 ]]; do
 done
 [ -n "$PREFIX" ] && [ -x "$WINE_BIN" ] || { echo "Usage: $0 --prefix <PREFIX> --wine <WINE> [--update-prefix]" >&2; exit 1; }
 
+# revit_running PREFIX: whether Revit runs in PREFIX. Its launcher (tools/revit)
+# holds the prefix's lock while Revit runs, also from another Flatpak instance; a
+# Revit started some other way shows as a process of the prefix.
+revit_running() {
+    local lock="$1/.revit-launcher.lock" want pid have
+    if [ -f "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then return 0; fi
+    want="$(readlink -m "$1")"
+    for pid in $(pgrep -x Revit.exe 2>/dev/null); do
+        have="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p')"
+        [ -n "$have" ] && [ "$(readlink -m "$have")" = "$want" ] && return 0
+    done
+    return 1
+}
+if revit_running "$PREFIX"; then
+    echo "error: Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again" >&2
+    exit 1
+fi
+
 WINESERVER_BIN="$(dirname "$WINE_BIN")/wineserver"
 export WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEARCH=win64
 unset WINEDLLOVERRIDES
@@ -58,6 +76,8 @@ declare -A COREFONTS=(
 )
 
 step() { echo "==> $*"; }
+# put SRC DST: replace DST in one step, so that nothing ever loads a half-written file.
+put() { cp -f "$1" "$2.new.$$" && mv -f "$2.new.$$" "$2"; }
 
 # Writes desktop entry $1 with the text $2, only when it differs and in one
 # step: the entry is built next to it under a name menus ignore, then renamed
@@ -213,8 +233,8 @@ download "https://github.com/doitsujin/dxvk/releases/download/v$DXVK_VERSION/dxv
 tmp="$(mktemp -d)"
 tar -xzf "$DXVK_TARBALL" -C "$tmp"
 for dll in d3d9 d3d10core d3d11 dxgi; do
-    cp -f "$tmp/dxvk-$DXVK_VERSION/x64/$dll.dll" "$PREFIX/drive_c/windows/system32/$dll.dll"
-    cp -f "$tmp/dxvk-$DXVK_VERSION/x32/$dll.dll" "$PREFIX/drive_c/windows/syswow64/$dll.dll"
+    put "$tmp/dxvk-$DXVK_VERSION/x64/$dll.dll" "$PREFIX/drive_c/windows/system32/$dll.dll"
+    put "$tmp/dxvk-$DXVK_VERSION/x32/$dll.dll" "$PREFIX/drive_c/windows/syswow64/$dll.dll"
 done
 rm -rf "$tmp"
 # The runtime's d3d9, built from the same DXVK with patches/dxvk (WPF's surfaces on
@@ -222,8 +242,8 @@ rm -rf "$tmp"
 fixed="$(dirname "$(dirname "$WINE_BIN")")/lib/wine-revit-dxvk"
 if [ "$(cat "$fixed/VERSION" 2>/dev/null)" = "$DXVK_VERSION" ]; then
     (cd "$fixed" && sha256sum --quiet -c SHA256SUMS) || { echo "error: the runtime's DXVK d3d9 does not match its checksums" >&2; exit 1; }
-    cp -f "$fixed/x64/d3d9.dll" "$PREFIX/drive_c/windows/system32/d3d9.dll"
-    cp -f "$fixed/x32/d3d9.dll" "$PREFIX/drive_c/windows/syswow64/d3d9.dll"
+    put "$fixed/x64/d3d9.dll" "$PREFIX/drive_c/windows/system32/d3d9.dll"
+    put "$fixed/x32/d3d9.dll" "$PREFIX/drive_c/windows/syswow64/d3d9.dll"
 fi
 
 # 4. Post-install fixes -----------------------------------------------------------
@@ -232,9 +252,9 @@ if [ -f "$REVIT_DIR/Revit.exe" ]; then
     # Revit's graphics compile shaders at runtime; Wine's builtin compiler is not
     # sufficient, so use the compiler Revit ships with.
     if [ -f "$REVIT_DIR/d3dcompiler_v2/d3dcompiler_47.dll" ]; then
-        cp -f "$REVIT_DIR/d3dcompiler_v2/d3dcompiler_47.dll" "$PREFIX/drive_c/windows/system32/d3dcompiler_47.dll"
+        put "$REVIT_DIR/d3dcompiler_v2/d3dcompiler_47.dll" "$PREFIX/drive_c/windows/system32/d3dcompiler_47.dll"
     fi
-    cp -f "$SCRIPT_DIR/dxvk-revit.conf" "$REVIT_DIR/dxvk.conf"
+    put "$SCRIPT_DIR/dxvk-revit.conf" "$REVIT_DIR/dxvk.conf"
     # The bundled WebView2 runtime predates the SDK Revit ships; see docs/how-it-works.md.
     if [ -f "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" ]; then
         "$PYTHON" "$SCRIPT_DIR/patch-webview2-sdk.py" "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" >/dev/null

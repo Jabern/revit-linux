@@ -71,6 +71,21 @@ if [ -z "$PREFIX" ]; then
     PREFIX="${PREFIX:-$HOME/.wine-revit}"
 fi
 PREFIX="$(readlink -m "$PREFIX")"
+# revit_running PREFIX: whether Revit runs in PREFIX. Its launcher (tools/revit)
+# holds the prefix's lock while Revit runs, also from another Flatpak instance; a
+# Revit started some other way shows as a process of the prefix.
+revit_running() {
+    local lock="$1/.revit-launcher.lock" want pid have
+    if [ -f "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then return 0; fi
+    want="$(readlink -m "$1")"
+    for pid in $(pgrep -x Revit.exe 2>/dev/null); do
+        have="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p')"
+        [ -n "$have" ] && [ "$(readlink -m "$have")" = "$want" ] && return 0
+    done
+    return 1
+}
+revit_running "$PREFIX" &&
+    fail "Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again"
 [ -z "$MEDIA" ] || [ -f "$MEDIA/x64/RCPCOM/RCPCOM.adix" ] ||
     fail "$MEDIA does not look like an extracted Revit download (x64/RCPCOM/RCPCOM.adix missing)"
 
@@ -175,11 +190,24 @@ build_runtime() {
         grep -q 'dlls/icu/x86_64-windows/icu.dll' Makefile ||
             fail "icu.dll would not be built: install the MinGW C++ compiler (g++-mingw-w64 or mingw64-gcc-c++)"
         make -j"$jobs" > make.log
-        rm -rf "$RUNTIME_DIR"
-        make install > install.log
+        # Installed next to the runtime and swapped in: a failed install leaves the
+        # installed runtime as it was.
+        rm -rf "$build/stage"
+        make install DESTDIR="$build/stage" > install.log
     )
-    echo "$id" > "$RUNTIME_DIR/.revit-linux-patchset"
+    echo "$id" > "$build/stage$RUNTIME_DIR/.revit-linux-patchset"
+    swap_runtime "$build/stage$RUNTIME_DIR"
+    rm -rf "$build/stage"
     echo "local-build $id" > "$RUNTIME_STAMP"
+}
+
+# swap_runtime NEW: make NEW the installed runtime with two renames.
+swap_runtime() {
+    local old="$RUNTIME_DIR.old.$$"
+    mkdir -p "$(dirname "$RUNTIME_DIR")"
+    [ ! -e "$RUNTIME_DIR" ] || mv "$RUNTIME_DIR" "$old"
+    mv "$1" "$RUNTIME_DIR" || { [ ! -e "$old" ] || mv "$old" "$RUNTIME_DIR"; fail "could not install the Wine runtime"; }
+    rm -rf "$old"
 }
 
 download_runtime() {
@@ -205,8 +233,7 @@ download_runtime() {
     rm -rf "$new" && mkdir -p "$new"
     tar -xf "$tarball" -C "$new" || { rm -rf "$new"; fail "could not extract $tarball"; }
     echo "$WINE_RELEASE_SHA256" > "$new/.revit-linux-runtime"
-    rm -rf "$RUNTIME_DIR"
-    mv "$new" "$RUNTIME_DIR"
+    swap_runtime "$new"
 }
 
 step "[Step 2/4] Wine runtime"
