@@ -89,6 +89,21 @@ if use_broker; then
     [ "$rc" -eq 3 ] || exit "$rc"
 fi
 
+say() {
+    echo "$1"
+    [ -t 1 ] || { command -v notify-send >/dev/null 2>&1 && notify-send -a Revit "Revit" "$1" 2>/dev/null; } || true
+}
+# install.sh and deploy-revit.sh mark the prefix while they change it.
+maintenance_running() {
+    local pid
+    pid="$(cat "$REVIT_PREFIX/.revit-maintenance" 2>/dev/null)" && [ -n "$pid" ] &&
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE 'install\.sh|deploy-revit\.sh'
+}
+if [ "${1:-}" != --stop ] && maintenance_running; then
+    say "Revit on Linux is installing, updating or repairing Revit; start Revit when that has finished."
+    exit 1
+fi
+
 # The prefix keeps its registry when the runtime changes (deploy-revit.sh): Wine
 # runs `wineboot -u` when .update-timestamp differs from its wine.inf, which once
 # left WebView2's Home page white. Stamp the prefix for this runtime instead, so a
@@ -178,10 +193,6 @@ revit_state() {
     # shellcheck disable=SC2086
     [ "$(revit_windows $pids)" = no ] && echo stale || echo live
 }
-say() {
-    echo "$1"
-    [ -t 1 ] || { command -v notify-send >/dev/null 2>&1 && notify-send -a Revit "Revit" "$1" 2>/dev/null; } || true
-}
 # ask QUESTION: yes or no from the terminal or a dialog; status 2 when no one can be asked.
 ask() {
     local answer
@@ -189,7 +200,7 @@ ask() {
         read -r -p "$1 [y/N] " answer || return 1
         [[ "$answer" == [yY]* ]]
     elif command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-        zenity --question --title=Revit --text="$1" 9>&- 2>/dev/null
+        zenity --question --default-cancel --title=Revit --text="$1" 9>&- 2>/dev/null
     elif command -v kdialog >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
         kdialog --title Revit --yesno "$1" 9>&- 2>/dev/null
     else
@@ -214,34 +225,34 @@ open_in_running() {
     done
 }
 # end_stale: with the user's yes, end a Revit that runs without a window and go on
-# to start a new one; otherwise leave it and stop here.
+# to start a new one; otherwise leave it and stop here. The answer can come much
+# later, so it only counts for the same Revit, still without a window.
 end_stale() {
-    local rc=0 pids
+    local rc=0 asked now
+    asked="$(prefix_pids -x Revit.exe | sort)"
     ask "Revit is running without a window. End it and start Revit again? Unsaved changes in it are lost." || rc=$?
     if [ "$rc" -eq 2 ]; then
         if [ ${#args[@]} -gt 0 ]; then open_in_running; exit 0; fi
         say "Revit is running without a window. If it is stuck, run 'revit-2027 --stop' or use \"Revit is stuck\" in Revit on Linux."
         exit 0
     fi
-    [ "$rc" -eq 0 ] || exit 0
-    pids="$(prefix_pids -x Revit.exe)"
+    if [ "$rc" -ne 0 ]; then
+        say "Revit was left running."
+        exit 0
+    fi
+    now="$(prefix_pids -x Revit.exe | sort)"
+    [ -n "$now" ] || return 0
+    if [ "$now" != "$asked" ] || [ "$(revit_state)" != stale ]; then
+        say "Revit changed while you were asked, so nothing was ended."
+        open_in_running
+        exit 0
+    fi
     # shellcheck disable=SC2086
-    kill $pids 2>/dev/null || true
+    kill $now 2>/dev/null || true
     for _ in $(seq 10); do [ -n "$(prefix_pids -x Revit.exe)" ] || return 0; sleep 1; done
-    # shellcheck disable=SC2046
-    kill -9 $(prefix_pids -x Revit.exe) 2>/dev/null || true
+    # shellcheck disable=SC2086
+    kill -9 $now 2>/dev/null || true
 }
-
-# install.sh and deploy-revit.sh mark the prefix while they change it.
-maintenance_running() {
-    local pid
-    pid="$(cat "$REVIT_PREFIX/.revit-maintenance" 2>/dev/null)" && [ -n "$pid" ] &&
-        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE 'install\.sh|deploy-revit\.sh'
-}
-if maintenance_running; then
-    say "Revit on Linux is installing, updating or repairing Revit; start Revit when that has finished."
-    exit 1
-fi
 
 # One launcher at a time per prefix: it holds this lock until Revit exits. Every
 # command it starts gets 9>&-, so that nothing it leaves running keeps the lock.

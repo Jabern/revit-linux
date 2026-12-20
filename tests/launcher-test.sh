@@ -19,6 +19,7 @@ check() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi
 # --- a prefix with a stand-in Wine, Revit, xprop and zenity ---------------------
 mkdir -p "$work/bin" "$work/stub" "$work/pfx/drive_c/Program Files/Autodesk/Revit 2027"
 touch "$work/pfx/drive_c/Program Files/Autodesk/Revit 2027/Revit.exe"
+mkdir -p "$work/share/wine"; touch "$work/share/wine/wine.inf"   # the runtime's stamp source
 cp "$(command -v sleep)" "$work/bin/Revit.exe"   # a process named Revit.exe
 cat > "$work/bin/wine" <<EOF
 #!/bin/bash
@@ -38,7 +39,8 @@ if [ "$XPROP_MODE" = revit ]; then echo 'WM_CLASS(STRING) = "revit.exe", "Revit.
 else echo 'WM_CLASS(STRING) = "firefox", "Firefox"'; fi
 echo "_NET_WM_PID(CARDINAL) = 1"
 EOF
-printf '#!/bin/bash\n[ "${ZENITY_ANSWER:-no}" = yes ]\n' > "$work/stub/zenity"
+# zenity: answers ZENITY_ANSWER, after running ZENITY_HOOK (things that change meanwhile)
+printf '#!/bin/bash\n[ -z "${ZENITY_HOOK:-}" ] || bash -c "$ZENITY_HOOK"\n[ "${ZENITY_ANSWER:-no}" = yes ]\n' > "$work/stub/zenity"
 chmod +x "$work/bin/"* "$work/stub/"*
 
 export REVIT_PREFIX="$work/pfx" REVIT_WINE="$work/bin/wine" REVIT_WEBVIEW=edge
@@ -47,6 +49,19 @@ export PATH="$work/stub:$PATH"
 unset WAYLAND_DISPLAY
 launcher="$REPO/tools/revit"
 revit_pids() { pgrep -f "$work/bin/Revit.exe"; }
+# a Revit without a launcher (its launcher was closed or killed)
+orphan() { WINEPREFIX="$work/pfx" setsid "$work/bin/Revit.exe" 600 < /dev/null > /dev/null 2>&1 & }
+# a PATH without zenity and kdialog, but with the stub xprop: no one can be asked
+mkdir -p "$work/nodialog"
+ln -s "$work/stub/xprop" "$work/nodialog/xprop"
+IFS=: read -r -a dirs <<< "${PATH#"$work/stub:"}"
+for d in "${dirs[@]}"; do
+    for f in "$d"/*; do
+        n="${f##*/}"
+        case "$n" in zenity|kdialog) continue ;; esac
+        [ -e "$work/nodialog/$n" ] || ln -s "$f" "$work/nodialog/$n" 2>/dev/null
+    done
+done
 run() { timeout 60 "$launcher" "$@" < /dev/null > "$work/out" 2>&1; }
 
 start_a() {
@@ -78,12 +93,12 @@ check "a revit.exe window from another PID namespace counts as live" [ "$(revit_
 DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 ZENITY_ANSWER=no run
 check "a windowless Revit is kept when the user says no" [ "$(revit_pids)" = "$first" ]
 
-if PATH="${PATH#"$work/stub:"}" bash -c 'command -v zenity || command -v kdialog' >/dev/null; then
-    echo "skip: no one to ask (zenity or kdialog is installed here)"
-else
-    DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 PATH="${PATH#"$work/stub:"}" run
-    check "a windowless Revit is kept when no one can be asked" [ "$(revit_pids)" = "$first" ]
-fi
+DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 PATH="$work/nodialog" run
+check "a windowless Revit is kept when no one can be asked" [ "$(revit_pids)" = "$first" ]
+check "  and the user is told how to stop it" grep -q "revit-2027 --stop" "$work/out"
+
+DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=3600 ZENITY_ANSWER=yes run
+check "a windowless Revit younger than REVIT_STALE_AFTER is not stuck" [ "$(revit_pids)" = "$first" ]
 
 DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 ZENITY_ANSWER=yes \
     setsid "$launcher" < /dev/null > "$work/out" 2>&1 &
@@ -92,14 +107,42 @@ for _ in $(seq 150); do
     [ -n "$second" ] && [ "$second" != "$first" ] && break
     sleep 0.1
 done
-check "a windowless Revit is ended after a yes, and a new one starts" [ -n "$second" ] && [ "$second" != "$first" ]
+check "a windowless Revit is ended after a yes" bash -c "! kill -0 $first 2>/dev/null"
+check "  and a new one starts" [ -n "$second" ] && check "  (a different one)" [ "$second" != "$first" ]
 check "no wineserver -k on the way" bash -c "! grep -q 'wineserver -k' '$work/log'"
 
+pkill -f "$work/bin/Revit.exe"; pkill -f "$work/launcher-a"; sleep 1
+
+# a yes that comes after the Revit it was about has gone: the new one is kept
+orphan; sleep 0.5
+old="$(revit_pids)"
+DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 ZENITY_ANSWER=yes \
+    ZENITY_HOOK="kill $old; sleep 0.3; WINEPREFIX='$work/pfx' setsid '$work/bin/Revit.exe' 600 </dev/null >/dev/null 2>&1 & sleep 0.3" run
+newer="$(revit_pids)"
+check "a late yes doesn't end the Revit started meanwhile" [ -n "$newer" ]
+check "  (it is not the one asked about)" [ "$newer" != "$old" ]
+check "  and the user is told" grep -q "nothing was ended" "$work/out"
+pkill -f "$work/bin/Revit.exe"; sleep 0.5
+
+# no launcher holds the lock: the lock-free branch
+orphan; sleep 0.5
+lone="$(revit_pids)"
+DISPLAY=:99 XPROP_MODE=revit REVIT_STALE_AFTER=0 ZENITY_ANSWER=yes run; rc=$?
+check "a Revit without a launcher, with a window, is kept" [ "$(revit_pids)" = "$lone" ]
+check "  and the launch exits 0" [ "$rc" = 0 ]
+DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 ZENITY_ANSWER=no run
+check "  without a window, kept on no" [ "$(revit_pids)" = "$lone" ]
+DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 PATH="$work/nodialog" run
+check "  without a window, kept when no one can be asked" [ "$(revit_pids)" = "$lone" ]
 pkill -f "$work/bin/Revit.exe"; sleep 1
+
 bash -c 'exec -a install.sh sleep 30' & maint=$!
 echo "$maint" > "$work/pfx/.revit-maintenance"
+printf 0 > "$work/pfx/.update-timestamp"
 run; rc=$?
-check "no start while install.sh changes the prefix" [ "$rc" = 1 ] && [ -z "$(revit_pids)" ]
+check "no start while install.sh changes the prefix" [ "$rc" = 1 ]
+check "  (no Revit)" [ -z "$(revit_pids)" ]
+check "  and the prefix isn't touched" [ "$(cat "$work/pfx/.update-timestamp")" = 0 ]
 kill "$maint"; rm -f "$work/pfx/.revit-maintenance"
 
 REVIT_WINE="$work/none/bin/wine" run --stop; rc=$?
