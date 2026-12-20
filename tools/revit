@@ -142,13 +142,11 @@ export DXVK_STATE_CACHE_PATH="${XDG_CACHE_HOME:-$HOME/.cache}/dxvk"
 mkdir -p "$DXVK_STATE_CACHE_PATH"
 
 # WebView2 for Home, the Project Browser, Dynamo and the Autodesk sign-in:
-# REVIT_WEBVIEW=edge (default): the Edge WebView2 runtime (103) that Revit's installer
-#   put in the prefix, started by Revit's own WebView2Loader.dll.
-# REVIT_WEBVIEW=native: WebView2-Linux, Wine's own WebView2Loader.dll with a Linux
-#   Chromium (CEF) host from the runtime's lib/wine-webview2; no Edge needed. Not the
-#   default yet: its Account Details dialog stays empty (the page load is aborted), and
-#   the Autodesk sign-in goes the same way.
-REVIT_WEBVIEW="${ENV_WEBVIEW:-${REVIT_WEBVIEW:-edge}}"
+# REVIT_WEBVIEW=native (default): WebView2-Linux, Wine's own WebView2Loader.dll with a
+#   Linux Chromium (CEF) host from the runtime's lib/wine-webview2; no Edge needed.
+# REVIT_WEBVIEW=edge: the Edge WebView2 runtime (103) that Revit's installer put in the
+#   prefix, started by Revit's own WebView2Loader.dll.
+REVIT_WEBVIEW="${ENV_WEBVIEW:-${REVIT_WEBVIEW:-native}}"
 wv2_host="${WINE_WEBVIEW2_HOST:-$(dirname "$REVIT_WINE")/../lib/wine-webview2/wv2host}"
 if [ "$REVIT_WEBVIEW" != edge ] && [ ! -x "$wv2_host" ]; then
     echo "revit: WebView2-Linux is not in this Wine runtime; using Edge WebView2" >&2

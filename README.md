@@ -59,10 +59,10 @@ revit-2027 --winecfg       # Wine configuration for the prefix
 Settings are in `~/.config/revit-linux/config`. `REVIT_PREFIX`, `REVIT_WINE`
 and `REVIT_WEBVIEW` in the environment override them.
 
-Revit's web panes (Home, Project Browser, Dynamo, sign-in) use the Edge WebView2
-runtime by default. `REVIT_WEBVIEW=native` uses
-[WebView2-Linux](https://github.com/Jabern/WebView2-Linux) instead. It isn't the
-default yet because the Account Details dialog stays empty with it.
+Revit's web panes (Home, Project Browser, Dynamo, Account Details, sign-in) use
+[WebView2-Linux](https://github.com/Jabern/WebView2-Linux), which the runtime
+includes. `REVIT_WEBVIEW=edge` uses the Edge WebView2 runtime that Revit installs
+instead; a runtime without WebView2-Linux always uses Edge.
 
 To update, `git pull` and run `./install.sh` again. Your prefix, Revit and
 sign-in are kept.
