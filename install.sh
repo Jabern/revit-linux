@@ -65,7 +65,7 @@ done
 # Without --prefix: the prefix this setup already uses, so that an update or a
 # repair never starts a second one.
 if [ -z "$PREFIX" ]; then
-    [ -f "$CONFIG_FILE" ] && PREFIX="$(sed -n 's/^REVIT_PREFIX="\(.*\)"$/\1/p' "$CONFIG_FILE" | tail -1)"
+    [ -f "$CONFIG_FILE" ] && PREFIX="$(sed -n 's/^REVIT_PREFIX="\(.*\)"$/\1/p' "$CONFIG_FILE" | tail -1 | sed 's/\\\(.\)/\1/g')"
     # in the Flatpak, the app's own data folder (~/.var/app/<id>/data)
     if [ -z "$PREFIX" ] && [ -n "${FLATPAK_ID:-}" ]; then PREFIX="$DATA_DIR/prefix"; fi
     PREFIX="${PREFIX:-$HOME/.wine-revit}"

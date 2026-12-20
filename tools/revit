@@ -14,8 +14,23 @@ set -euo pipefail
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/revit-linux/config"
 ENV_PREFIX="${REVIT_PREFIX:-}" ENV_WINE="${REVIT_WINE:-}" ENV_TEMPLATE="${REVIT_TEMPLATE:-}" ENV_WEBVIEW="${REVIT_WEBVIEW:-}"
-# shellcheck source=/dev/null
-if [ -f "$CONFIG" ]; then . "$CONFIG"; fi
+# read_config FILE: take the REVIT_* and WINENTSYNC settings from FILE, lines of
+# KEY="VALUE" with \ " $ ` escaped by a backslash. The file is read, never run. A
+# value ${NAME:-DEFAULT} (older installs) keeps NAME from the environment.
+read_config() {
+    local line key val name
+    [ -f "$1" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ "$line" =~ ^(REVIT_[A-Z0-9_]+|WINENTSYNC)=\"(.*)\"[[:space:]]*$ ]] || continue
+        key="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
+        if [[ "$val" =~ ^\$\{([A-Z0-9_]+):-(.*)\}$ ]]; then
+            name="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
+            [ -z "${!name:-}" ] || continue
+        fi
+        printf -v "$key" '%s' "$(printf '%s' "$val" | sed 's/\\\(.\)/\1/g')"
+    done < "$1"
+}
+read_config "$CONFIG"
 REVIT_PREFIX="${ENV_PREFIX:-${REVIT_PREFIX:-$HOME/.wine-revit}}"
 REVIT_WINE="${ENV_WINE:-${REVIT_WINE:-$HOME/.local/share/wine-revit/bin/wine}}"
 REVIT_RELEASE="${REVIT_RELEASE:-2027}"

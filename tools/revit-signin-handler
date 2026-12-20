@@ -4,10 +4,27 @@
 set -euo pipefail
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/revit-linux/config"
-# shellcheck source=/dev/null
-if [ -f "$CONFIG" ]; then . "$CONFIG"; fi
-REVIT_PREFIX="${REVIT_PREFIX:-$HOME/.wine-revit}"
-REVIT_WINE="${REVIT_WINE:-$HOME/.local/share/wine-revit/bin/wine}"
+ENV_PREFIX="${REVIT_PREFIX:-}" ENV_WINE="${REVIT_WINE:-}"
+# read_config FILE: take the REVIT_* and WINENTSYNC settings from FILE, lines of
+# KEY="VALUE" with \ " $ ` escaped by a backslash. The file is read, never run. A
+# value ${NAME:-DEFAULT} (older installs) keeps NAME from the environment.
+read_config() {
+    local line key val name
+    [ -f "$1" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ "$line" =~ ^(REVIT_[A-Z0-9_]+|WINENTSYNC)=\"(.*)\"[[:space:]]*$ ]] || continue
+        key="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
+        if [[ "$val" =~ ^\$\{([A-Z0-9_]+):-(.*)\}$ ]]; then
+            name="${BASH_REMATCH[1]}" val="${BASH_REMATCH[2]}"
+            [ -z "${!name:-}" ] || continue
+        fi
+        printf -v "$key" '%s' "$(printf '%s' "$val" | sed 's/\\\(.\)/\1/g')"
+    done < "$1"
+}
+read_config "$CONFIG"
+# as in the launcher, the environment wins over the config
+REVIT_PREFIX="${ENV_PREFIX:-${REVIT_PREFIX:-$HOME/.wine-revit}}"
+REVIT_WINE="${ENV_WINE:-${REVIT_WINE:-$HOME/.local/share/wine-revit/bin/wine}}"
 
 IDM="$REVIT_PREFIX/drive_c/Program Files/Autodesk/AdskIdentityManager/Current/AdskIdentityManager.exe"
 [ -f "$IDM" ] || { echo "error: Autodesk Identity Manager not found in $REVIT_PREFIX" >&2; exit 1; }

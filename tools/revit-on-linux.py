@@ -70,9 +70,10 @@ def read_config(path=CONFIG_FILE):
     try:
         with open(path) as f:
             for line in f:
-                m = re.match(r'\s*(\w+)="?(.*?)"?\s*$', line)
+                m = re.match(r'\s*(\w+)=(")?(.*?)(?(2)")\s*$', line)
                 if m:
-                    cfg[m.group(1)] = m.group(2)
+                    # deploy-revit.sh and write_config escape \ " $ ` with a backslash
+                    cfg[m.group(1)] = re.sub(r'\\(.)', r'\1', m.group(3)) if m.group(2) else m.group(3)
     except OSError:
         pass
     return cfg
@@ -87,7 +88,8 @@ def write_config(key, value):
     except OSError:
         lines = ["# revit-linux configuration\n"]
     if value:
-        lines.append(f'{key}="{value.replace(chr(34), "")}"\n')
+        escaped = re.sub(r'[\\"$`]', lambda m: "\\" + m.group(0), value)
+        lines.append(f'{key}="{escaped}"\n')
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(CONFIG_FILE + ".tmp", "w") as f:
         f.writelines(lines)
