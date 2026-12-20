@@ -93,13 +93,20 @@ say() {
     echo "$1"
     [ -t 1 ] || { command -v notify-send >/dev/null 2>&1 && notify-send -a Revit "Revit" "$1" 2>/dev/null; } || true
 }
-# install.sh and deploy-revit.sh mark the prefix while they change it.
-maintenance_running() {
-    local pid
-    pid="$(cat "$REVIT_PREFIX/.revit-maintenance" 2>/dev/null)" && [ -n "$pid" ] &&
-        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE 'install\.sh|deploy-revit\.sh'
+# hold_lock -s|-x FILE: take FILE's flock without waiting and keep it until this
+# script exits, in a helper process: nothing the script starts (a wineserver, say)
+# can keep it afterwards. Works across Flatpak instances, unlike process ids.
+hold_lock() {
+    exec 8>>"$2" || return 1
+    flock -n "$1" 8 || { exec 8>&-; return 1; }
+    tail --pid=$$ -f /dev/null < /dev/null > /dev/null 2>&1 &
+    exec 8>&-
 }
-if [ "${1:-}" != --stop ] && maintenance_running; then
+# install.sh and deploy-revit.sh hold .revit-maintenance.lock exclusive while they
+# change the prefix; a launcher holds it shared until it exits, so that none of
+# them starts meanwhile. --stop doesn't take it: it can cancel an install.
+if [ "${1:-}" != --stop ] && [ -d "$REVIT_PREFIX" ] &&
+   ! hold_lock -s "$REVIT_PREFIX/.revit-maintenance.lock"; then
     say "Revit on Linux is installing, updating or repairing Revit; start Revit when that has finished."
     exit 1
 fi

@@ -230,14 +230,33 @@ for f in install.sh tools/deploy-revit.sh tools/revit; do
     check "$f: without HOME, the passwd home's .wine" [ "$got" = "$(getent passwd "$(id -u)" | cut -d: -f6)/.wine" ]
 done
 
-bash -c 'exec -a install.sh sleep 30' & maint=$!
-echo "$maint" > "$work/pfx/.revit-maintenance"
+# install.sh and deploy-revit.sh hold .revit-maintenance.lock exclusive
+bash -c 'exec 7>>"$0"; flock -x 7; exec sleep 30' "$work/pfx/.revit-maintenance.lock" & maint=$!
+sleep 0.3
 printf 0 > "$work/pfx/.update-timestamp"
 run; rc=$?
-check "no start while install.sh changes the prefix" [ "$rc" = 1 ]
+check "no start while an install changes the prefix" [ "$rc" = 1 ]
 check "  (no Revit)" [ -z "$(revit_pids)" ]
 check "  and the prefix isn't touched" [ "$(cat "$work/pfx/.update-timestamp")" = 0 ]
-kill "$maint"; rm -f "$work/pfx/.revit-maintenance"
+check "  but --stop still runs" bash -c '"$0" --stop < /dev/null > /dev/null 2>&1' "$launcher"
+kill "$maint"; wait "$maint" 2>/dev/null
+
+for f in install.sh tools/deploy-revit.sh; do
+    sed -n '/^hold_lock() {/,/^}/p' "$REPO/$f" > "$work/hold.sh"
+    take='. "$0"; hold_lock -x "$1"'
+    start_a
+    check "$f: no install while a launcher runs Revit" \
+        bash -c "! bash -c '$take' '$work/hold.sh' '$work/pfx/.revit-maintenance.lock'"
+    pkill -f "$work/launcher-a"; pkill -f "$work/bin/Revit.exe"
+    for _ in $(seq 30); do flock -n -x "$work/pfx/.revit-maintenance.lock" true && break; sleep 0.1; done
+    check "  but once it has ended" bash -c "$take" "$work/hold.sh" "$work/pfx/.revit-maintenance.lock"
+    # what an install leaves running (a wineserver, say) doesn't keep the lock
+    bash -c '. "$0"; hold_lock -x "$1" && { setsid sleep 30 < /dev/null > /dev/null 2>&1 & }' \
+        "$work/hold.sh" "$work/pfx/.revit-maintenance.lock"
+    freed=no
+    for _ in $(seq 30); do flock -n -x "$work/pfx/.revit-maintenance.lock" true && { freed=yes; break; }; sleep 0.1; done
+    check "  and a process an install leaves behind doesn't keep it" [ "$freed" = yes ]
+done
 
 REVIT_WINE="$work/none/bin/wine" run --stop; rc=$?
 check "--stop without a runtime has nothing to stop" [ "$rc" = 0 ]

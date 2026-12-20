@@ -64,38 +64,39 @@ revit_running() {
     done
     return 1
 }
-# maintenance_pid PREFIX: the install.sh or deploy-revit.sh that is changing PREFIX,
-# from its .revit-maintenance; nothing when there is none (or it is our own run).
-maintenance_pid() {
-    local pid
-    pid="$(cat "$1/.revit-maintenance" 2>/dev/null)" || return 1
-    [ -n "$pid" ] && [ "$pid" != "$$" ] && [ "$pid" != "${REVIT_MAINTENANCE:-}" ] || return 1
-    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE 'install\.sh|deploy-revit\.sh' || return 1
-    echo "$pid"
+# hold_lock -s|-x FILE: take FILE's flock without waiting and keep it until this
+# script exits, in a helper process: nothing the script starts (a wineserver, say)
+# can keep it afterwards. Works across Flatpak instances, unlike process ids.
+hold_lock() {
+    exec 8>>"$2" || return 1
+    flock -n "$1" 8 || { exec 8>&-; return 1; }
+    tail --pid=$$ -f /dev/null < /dev/null > /dev/null 2>&1 &
+    exec 8>&-
 }
 if revit_running "$PREFIX"; then
     echo "error: Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again" >&2
-    exit 1
-fi
-if [ -n "$(maintenance_pid "$PREFIX")" ]; then
-    echo "error: another install or repair is changing $PREFIX; try again when it has finished" >&2
     exit 1
 fi
 # A prefix this project makes: the folder didn't exist or was empty (install.sh's
 # marker aside). Only such a prefix is marked .revit-linux-created, which lets the
 # setup app's Uninstall remove it.
 FRESH=0
-if [ -z "$(ls -A "$PREFIX" 2>/dev/null | grep -vxF .revit-maintenance)" ]; then FRESH=1; fi
+if [ -z "$(ls -A "$PREFIX" 2>/dev/null | grep -vxE '[.]revit-maintenance([.]lock)?')" ]; then FRESH=1; fi
 mkdir -p "$PREFIX"
-OWN_MAINTENANCE=0
+# Run from install.sh, which holds the lock; else hold it here (see install.sh).
 if [ -z "${REVIT_MAINTENANCE:-}" ]; then
-    echo "$$" > "$PREFIX/.revit-maintenance"
-    OWN_MAINTENANCE=1
+    if ! hold_lock -x "$PREFIX/.revit-maintenance.lock"; then
+        echo "error: another install or repair is changing $PREFIX, or Revit is starting; try again when it has finished" >&2
+        exit 1
+    fi
+    if revit_running "$PREFIX"; then
+        echo "error: Revit is running in $PREFIX; close it (or run revit-2027 --stop), then try again" >&2
+        exit 1
+    fi
 fi
 REG=""
 cleanup() {
     [ -z "$REG" ] || rm -f "$REG"
-    [ "$OWN_MAINTENANCE" -eq 0 ] || rm -f "$PREFIX/.revit-maintenance"
 }
 trap cleanup EXIT
 
