@@ -64,6 +64,11 @@ if [ ! -x "$REVIT_WINE" ] || [ ! -f "$REVIT_DIR/Revit.exe" ]; then
         exec revit-on-linux
     fi
 fi
+# Without a runtime nothing of it can be running: --stop has nothing to do.
+if [ "${1:-}" = --stop ] && [ ! -x "$WINESERVER" ]; then
+    echo "Revit prefix stopped (no Wine runtime: nothing was running)."
+    exit 0
+fi
 [ -x "$REVIT_WINE" ] || { echo "error: Wine runtime not found at $REVIT_WINE" >&2; exit 1; }
 
 # Every `flatpak run` is a sandbox with its own process ids, while all of them
@@ -133,38 +138,63 @@ done
 
 # prefix_pids PGREP-ARGS...: matching processes that run in this prefix.
 prefix_pids() {
-    local pid
+    local pid have want
+    want="$(readlink -m "$REVIT_PREFIX")"
     for pid in $(pgrep "$@" 2>/dev/null); do
-        if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "WINEPREFIX=$REVIT_PREFIX"; then
-            echo "$pid"
-        fi
+        have="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p')"
+        [ -n "$have" ] && [ "$(readlink -m "$have")" = "$want" ] && echo "$pid"
     done
 }
-# has_window PID: whether PID shows a window. Without xprop this can't be told,
-# so the process counts as live.
-has_window() {
-    command -v xprop >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ] || return 0
-    local w
-    for w in $(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-f]*'); do
-        xprop -id "$w" _NET_WM_PID 2>/dev/null | grep -qw "$1" && return 0
+# revit_windows PID...: "yes" when one of them, or any Revit, shows a window; "no"
+# only when the window list could be read and holds none; else "unknown". A Revit
+# in another Flatpak instance has another PID in _NET_WM_PID, but its WM_CLASS
+# still names revit.exe.
+revit_windows() {
+    command -v xprop >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ] || { echo unknown; return; }
+    local list w props pid
+    list="$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-f]*')" || { echo unknown; return; }
+    [ -n "$list" ] || { echo unknown; return; }
+    for w in $list; do
+        props="$(xprop -id "$w" WM_CLASS _NET_WM_PID 2>/dev/null)" || { echo unknown; return; }
+        if grep -qi '"revit\.exe"' <<< "$props"; then echo yes; return; fi
+        for pid in "$@"; do
+            if grep -qE "_NET_WM_PID\(CARDINAL\) = $pid\$" <<< "$props"; then echo yes; return; fi
+        done
     done
-    return 1
+    echo no
 }
-# revit_state: "none", "live" (a window, or started less than 3 minutes ago) or
-# "stale" (Revit kept running without a window after it was closed or crashed).
+# revit_state: "none"; "stale" only when Revit runs, the window list proves it has
+# no window, it started more than 3 minutes ago and no sign-in is in progress;
+# "live" otherwise. Nothing is ended because of a guess.
 revit_state() {
-    local pid state=none
-    for pid in $(prefix_pids -x Revit.exe); do
-        if has_window "$pid" || [ "$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')" -lt "${REVIT_STALE_AFTER:-180}" ] 2>/dev/null; then
-            echo live; return
-        fi
-        state=stale
+    local pids pid age
+    pids="$(prefix_pids -x Revit.exe)"
+    [ -n "$pids" ] || { echo none; return; }
+    for pid in $pids; do
+        age="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')"
+        [ "${age:-0}" -ge "${REVIT_STALE_AFTER:-180}" ] 2>/dev/null || { echo live; return; }
     done
-    echo "$state"
+    [ -z "$(prefix_pids -f 'AdskIdentityManager[.]exe')" ] || { echo live; return; }
+    # shellcheck disable=SC2086
+    [ "$(revit_windows $pids)" = no ] && echo stale || echo live
 }
 say() {
     echo "$1"
     [ -t 1 ] || { command -v notify-send >/dev/null 2>&1 && notify-send -a Revit "Revit" "$1" 2>/dev/null; } || true
+}
+# ask QUESTION: yes or no from the terminal or a dialog; status 2 when no one can be asked.
+ask() {
+    local answer
+    if [ -t 0 ] && [ -t 1 ]; then
+        read -r -p "$1 [y/N] " answer || return 1
+        [[ "$answer" == [yY]* ]]
+    elif command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        zenity --question --title=Revit --text="$1" 9>&- 2>/dev/null
+    elif command -v kdialog >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        kdialog --title Revit --yesno "$1" 9>&- 2>/dev/null
+    else
+        return 2
+    fi
 }
 # open_in_running: hand the documents to the Revit that runs in this prefix.
 open_in_running() {
@@ -174,18 +204,44 @@ open_in_running() {
     fi
     local i
     for i in $(seq 120); do   # a Revit that is still starting can't take documents yet
-        for pid in $(prefix_pids -x Revit.exe); do has_window "$pid" && break 2; done
+        # shellcheck disable=SC2046
+        [ "$(revit_windows $(prefix_pids -x Revit.exe))" != no ] && break
         sleep 1
     done
     say "Revit is already running. Opening the document in that session..."
     for doc in "${args[@]}"; do
-        "$REVIT_WINE" start.exe /ProgIDOpen "Revit.Project" "$doc" 9>&-
+        "$REVIT_WINE" start.exe /ProgIDOpen "Revit.Project" "$doc" 9>&- || true
     done
 }
-stop_stale() {
-    say "Revit kept running without a window; ending it and starting a new one."
+# end_stale: with the user's yes, end a Revit that runs without a window and go on
+# to start a new one; otherwise leave it and stop here.
+end_stale() {
+    local rc=0 pids
+    ask "Revit is running without a window. End it and start Revit again? Unsaved changes in it are lost." || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        if [ ${#args[@]} -gt 0 ]; then open_in_running; exit 0; fi
+        say "Revit is running without a window. If it is stuck, run 'revit-2027 --stop' or use \"Revit is stuck\" in Revit on Linux."
+        exit 0
+    fi
+    [ "$rc" -eq 0 ] || exit 0
+    pids="$(prefix_pids -x Revit.exe)"
+    # shellcheck disable=SC2086
+    kill $pids 2>/dev/null || true
+    for _ in $(seq 10); do [ -n "$(prefix_pids -x Revit.exe)" ] || return 0; sleep 1; done
+    # shellcheck disable=SC2046
     kill -9 $(prefix_pids -x Revit.exe) 2>/dev/null || true
 }
+
+# install.sh and deploy-revit.sh mark the prefix while they change it.
+maintenance_running() {
+    local pid
+    pid="$(cat "$REVIT_PREFIX/.revit-maintenance" 2>/dev/null)" && [ -n "$pid" ] &&
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE 'install\.sh|deploy-revit\.sh'
+}
+if maintenance_running; then
+    say "Revit on Linux is installing, updating or repairing Revit; start Revit when that has finished."
+    exit 1
+fi
 
 # One launcher at a time per prefix: it holds this lock until Revit exits. Every
 # command it starts gets 9>&-, so that nothing it leaves running keeps the lock.
@@ -193,7 +249,7 @@ exec 9>>"$REVIT_PREFIX/.revit-launcher.lock"
 if ! flock -n 9; then
     case "$(revit_state)" in
         stale)
-            stop_stale
+            end_stale
             flock -w 30 9 || { echo "error: another Revit launcher of this prefix doesn't finish" >&2; exit 1; } ;;
         *)
             open_in_running
@@ -203,7 +259,7 @@ else
     # A Revit without a launcher: the launcher was closed or killed.
     case "$(revit_state)" in
         live)  open_in_running; exit 0 ;;
-        stale) stop_stale ;;
+        stale) end_stale ;;
     esac
 fi
 

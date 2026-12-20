@@ -69,7 +69,12 @@ sign-in are kept.
 
 ## Known issues
 
-- Revit keeps running after you exit it. `revit-2027 --stop` ends it.
+- Revit keeps running after you exit it. `revit-2027 --stop` ends it. When
+  you start Revit again, the launcher offers to end the old one if it can see
+  that it has no window; that needs `xprop` (in the `xorg-xprop` or
+  `x11-utils` package) and `zenity` or `kdialog` for the question. Without
+  them, or in the Flatpak, which has no `xprop`, a running Revit always counts
+  as open: use `revit-2027 --stop` or "Revit is stuck" in the setup app.
 - The Project Browser sometimes stays white until you move the mouse over it.
 - With Edge, the WebView2 runtime is version 103, the one Revit ships.
 - Dragging in the 3D view shows a single preview frame.
