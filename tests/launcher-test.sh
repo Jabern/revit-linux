@@ -7,6 +7,7 @@ work="$(mktemp -d)"
 fails=0
 cleanup() {
     pkill -f "$work/bin/Revit.exe" 2>/dev/null
+    pkill -f "$work/other/bin/revit[.]exe" 2>/dev/null
     pkill -f "$work/launcher-a" 2>/dev/null
     rm -rf "$work"
 }
@@ -135,6 +136,38 @@ check "  without a window, kept on no" [ "$(revit_pids)" = "$lone" ]
 DISPLAY=:99 XPROP_MODE=none REVIT_STALE_AFTER=0 PATH="$work/nodialog" run
 check "  without a window, kept when no one can be asked" [ "$(revit_pids)" = "$lone" ]
 pkill -f "$work/bin/Revit.exe"; sleep 1
+
+# a Revit started some other way: as revit.exe, no WINEPREFIX, the prefix at ~/.wine
+mkdir -p "$work/other/home" "$work/other/bin"
+ln -s "$work/pfx" "$work/other/home/.wine"
+cp "$(command -v sleep)" "$work/other/bin/revit.exe"
+(env -u WINEPREFIX HOME="$work/other/home" setsid "$work/other/bin/revit.exe" 600 \
+    < /dev/null > /dev/null 2>&1 &)
+sleep 0.5
+plain="$(pgrep -f "$work/other/bin/revit[.]exe")"
+: > "$work/log"
+DISPLAY=:99 XPROP_MODE=revit run; rc=$?
+check "a Revit run as revit.exe from ~/.wine counts as running" bash -c "! grep -q 'wine Revit.exe' '$work/log'"
+check "  and is kept" kill -0 "$plain"
+for f in install.sh tools/deploy-revit.sh; do
+    { sed -n '/^process_prefix() {/,/^}/p' "$REPO/$f"
+      sed -n '/^revit_running() {/,/^}/p' "$REPO/$f"; } > "$work/running.sh"
+    check "  $f sees it" bash -c '. "$0"; revit_running "$1"' "$work/running.sh" "$work/pfx"
+done
+for f in tools/revit-on-linux.py tools/install-revit-media.py; do
+    check "  $f sees it" python3 -I -c '
+import ast, os, sys
+src = open(sys.argv[1]).read()
+fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "revit_running")
+ns = {"os": os}; exec(compile(ast.Module([fn], []), sys.argv[1], "exec"), ns)
+sys.exit(0 if ns["revit_running"](sys.argv[2]) else 1)' "$REPO/$f" "$work/pfx"
+done
+kill "$plain"; sleep 0.5
+for f in install.sh tools/deploy-revit.sh; do
+    { sed -n '/^process_prefix() {/,/^}/p' "$REPO/$f"
+      sed -n '/^revit_running() {/,/^}/p' "$REPO/$f"; } > "$work/running.sh"
+    check "  $f: not running once it ends" bash -c '. "$0"; ! revit_running "$1"' "$work/running.sh" "$work/pfx"
+done
 
 bash -c 'exec -a install.sh sleep 30' & maint=$!
 echo "$maint" > "$work/pfx/.revit-maintenance"

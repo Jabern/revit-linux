@@ -33,6 +33,15 @@ while [[ $# -gt 0 ]]; do
 done
 [ -n "$PREFIX" ] && [ -x "$WINE_BIN" ] || { echo "Usage: $0 --prefix <PREFIX> --wine <WINE> [--update-prefix]" >&2; exit 1; }
 
+# process_prefix PID: the Wine prefix a process runs in, by Wine's rule.
+process_prefix() {
+    local env have home
+    env="$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null)" || return 0
+    have="$(sed -n 's/^WINEPREFIX=//p' <<< "$env")"
+    home="$(sed -n 's/^HOME=//p' <<< "$env")"
+    [ -n "$have" ] && { echo "$have"; return; }
+    [ -n "$home" ] && echo "$home/.wine"
+}
 # revit_running PREFIX: whether Revit runs in PREFIX. Its launcher (tools/revit)
 # holds the prefix's lock while Revit runs, also from another Flatpak instance; a
 # Revit started some other way shows as a process of the prefix.
@@ -40,9 +49,10 @@ revit_running() {
     local lock="$1/.revit-launcher.lock" want pid have
     if [ -f "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then return 0; fi
     want="$(readlink -m "$1")"
-    for pid in $(pgrep -x Revit.exe 2>/dev/null); do
-        have="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p')"
-        [ -n "$have" ] && [ "$(readlink -m "$have")" = "$want" ] && return 0
+    # Wine's own rule: WINEPREFIX, else $HOME/.wine. Wine names the process as it
+    # was started, so revit.exe counts too.
+    for pid in $(pgrep -U "$(id -u)" -i -x Revit.exe 2>/dev/null); do
+        [ "$(readlink -m "$(process_prefix "$pid")")" = "$want" ] && return 0
     done
     return 1
 }

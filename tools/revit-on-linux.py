@@ -149,16 +149,20 @@ def revit_running(prefix):
         finally:
             os.close(fd)
     want = os.path.realpath(prefix)
+    # Wine's own rule: WINEPREFIX, else $HOME/.wine. Wine names the process as it
+    # was started, so revit.exe counts too.
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
+            if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+                continue
             with open(f"/proc/{pid}/comm") as f:
-                if f.read().strip() != "Revit.exe":
+                if f.read().strip().lower() != "revit.exe":
                     continue
             with open(f"/proc/{pid}/environ", "rb") as f:
                 env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if b"=" in v)
         except OSError:
             continue
-        have = env.get(b"WINEPREFIX")
+        have = env.get(b"WINEPREFIX") or (env[b"HOME"] + b"/.wine" if env.get(b"HOME") else None)
         if have and os.path.realpath(os.fsdecode(have)) == want:
             return True
     return False
