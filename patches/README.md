@@ -16,7 +16,7 @@ Patches for Wine 12.0-rc1, applied in filename order with `patch -p1 -N`.
 | `04-msvcp-throw-cpp-error` | `_Throw_Cpp_error` instead of a stub. |
 | `05-wbemprox-iwbemservices-marshal` | `IWbemServices` across apartments. |
 | `06-ncrypt-ecdsa-p256` | Signature length of ECDSA P-256 keys (Revit's DataIntegrity check; upstream imports the keys). |
-| `07-x11-child-window-composition` | Child, layered and other-process child windows composed into their top-level window (WPF panes, the DXVK viewport, WebView2 surfaces, the Accelerated Graphics bar). |
+| `07-x11-child-window-composition` | Child, layered and other-process child windows composed into their top-level window (WPF panes, the DXVK viewport, WebView2 surfaces, the Accelerated Graphics bar). A child's X window follows it to a new parent when it is docked or floated. |
 | `08-gdiplus-flatten-s-curve-beziers` | S-shaped Bezier curves flattened correctly. |
 | `10-x11-follow-wm-frame` | Title bar height and placement from the window manager's frame. |
 | `12-x11-pointer-warps-while-dragging` | Pointer warps that Xwayland refuses while dragging are made up for, so orbiting with the ViewCube doesn't jump. `WINE_DISABLE_CLIP_CURSOR` turns cursor clipping off. |
