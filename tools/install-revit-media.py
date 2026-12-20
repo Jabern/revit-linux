@@ -29,6 +29,7 @@ import sys
 import tempfile
 import urllib.parse
 import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -74,6 +75,45 @@ DISABLED_ADDINS = [
 ]
 
 
+def file_crc(path):
+    crc = 0
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            crc = zlib.crc32(chunk, crc)
+    return crc
+
+def revit_running(prefix):
+    """Whether Revit runs in PREFIX: its launcher holds .revit-launcher.lock while
+    Revit runs (also from another Flatpak instance), and a Revit started some other
+    way shows as a Revit.exe process of the prefix."""
+    import fcntl
+    try:
+        fd = os.open(os.path.join(prefix, ".revit-launcher.lock"), os.O_RDONLY)
+    except OSError:
+        fd = None
+    if fd is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+    want = os.path.realpath(prefix)
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() != "Revit.exe":
+                    continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if b"=" in v)
+        except OSError:
+            continue
+        have = env.get(b"WINEPREFIX")
+        if have and os.path.realpath(os.fsdecode(have)) == want:
+            return True
+    return False
+
+
 class Installer:
     def __init__(self, args):
         self.media = os.path.abspath(args.media)
@@ -106,7 +146,10 @@ class Installer:
         try:
             subprocess.run([server, "-w"], env=self.env, check=False, timeout=timeout)
         except subprocess.TimeoutExpired:
-            self.log(f"Wine processes still running after {timeout // 60} minutes; ending them")
+            if revit_running(self.prefix):
+                self.log("Revit was started during the install; leaving the prefix's processes running")
+                return
+            self.log(f"Wine processes still running after {max(timeout // 60, 1)} minute(s); ending them")
             subprocess.run([server, "-k"], env=self.env, check=False)
 
     def run_wine(self, *args, ok=(0,), cwd=None, timeout=1800):
@@ -264,8 +307,10 @@ class Installer:
                 dest = os.path.normpath(os.path.join(self.drive_c, root, *rel))
                 if os.path.commonpath([dest, os.path.normpath(self.drive_c)]) != os.path.normpath(self.drive_c):
                     raise SystemExit(f"error: {os.path.basename(path)}: path outside the prefix: {name}")
-                if os.path.exists(dest) and os.path.getsize(dest) == info.file_size:
-                    continue
+                if os.path.exists(dest + ".disabled"):
+                    continue  # an add-in configuration() disabled stays disabled
+                if os.path.exists(dest) and os.path.getsize(dest) == info.file_size and file_crc(dest) == info.CRC:
+                    continue  # already in place (newer media can keep a file's size)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 with z.open(info) as src, open(dest + ".part", "wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)

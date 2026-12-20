@@ -132,6 +132,38 @@ def wine_path():
     return read_config().get("REVIT_WINE", os.path.join(DATA_HOME, "wine-revit/bin/wine"))
 
 
+def revit_running(prefix):
+    """Whether Revit runs in PREFIX: its launcher holds .revit-launcher.lock while
+    Revit runs (also from another Flatpak instance), and a Revit started some other
+    way shows as a Revit.exe process of the prefix."""
+    import fcntl
+    try:
+        fd = os.open(os.path.join(prefix, ".revit-launcher.lock"), os.O_RDONLY)
+    except OSError:
+        fd = None
+    if fd is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+    want = os.path.realpath(prefix)
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() != "Revit.exe":
+                    continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if b"=" in v)
+        except OSError:
+            continue
+        have = env.get(b"WINEPREFIX")
+        if have and os.path.realpath(os.fsdecode(have)) == want:
+            return True
+    return False
+
+
 def launcher():
     name = f"revit-{release()}"
     if IN_FLATPAK:
@@ -606,8 +638,12 @@ class Window(Adw.ApplicationWindow):
         except OSError:
             self.proc.send_signal(signal.SIGTERM)
 
+        # then what the step left in the prefix (an installer under Wine); a Revit the
+        # user opened meanwhile is left alone
         def stop():
-            subprocess.run([launcher(), "--stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            if not revit_running(prefix()):
+                subprocess.run([launcher(), "--stop"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=60)
         in_thread(stop, lambda *_: None)
 
     def finish(self, ok, detail, on_done):
@@ -873,11 +909,23 @@ class Window(Adw.ApplicationWindow):
     def on_stop(self, *_):
         # in a thread: stopping can take up to a minute, and the window must not freeze
         def stop():
-            subprocess.run([launcher(), "--stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            return subprocess.run([launcher(), "--stop"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=60).returncode
 
-        def done(_result, error):
-            self.toast("Revit was closed" if error is None else "Revit is not running")
-        in_thread(stop, done)
+        def done(rc, error):
+            self.toast("Revit was closed" if error is None and rc == 0 else "Revit could not be stopped")
+
+        if not revit_running(prefix()):
+            in_thread(stop, done)
+            return
+        dialog = Adw.AlertDialog(heading="Close Revit?",
+                                 body="Revit and everything it started are closed. "
+                                      "Changes you haven't saved in Revit are lost.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("close", "Close Revit")
+        dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+        dialog.choose(self, None, lambda dlg, res: dlg.choose_finish(res) == "close" and in_thread(stop, done))
 
     def uninstall_targets(self):
         """Only paths this project created: its Wine prefix (marked by deploy-revit.sh
@@ -930,6 +978,8 @@ class Window(Adw.ApplicationWindow):
         if kept:
             body += ("\n\nNot made by this app, so left as they are; remove them yourself if you "
                      "no longer need them:\n\n" + "\n".join(kept))
+        if revit_running(prefix()):
+            body += "\n\nRevit is open: it is closed first, and changes you haven't saved are lost."
         dialog = Adw.AlertDialog(heading="Uninstall Revit?",
                                  body=body + "\n\nYour own projects in Documents are not touched.")
         dialog.add_response("cancel", "Cancel")
