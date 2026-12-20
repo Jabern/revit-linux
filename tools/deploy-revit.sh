@@ -257,7 +257,8 @@ if [ -f "$REVIT_DIR/Revit.exe" ]; then
     put "$SCRIPT_DIR/dxvk-revit.conf" "$REVIT_DIR/dxvk.conf"
     # The bundled WebView2 runtime predates the SDK Revit ships; see docs/how-it-works.md.
     if [ -f "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" ]; then
-        "$PYTHON" "$SCRIPT_DIR/patch-webview2-sdk.py" "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" >/dev/null
+        "$PYTHON" "$SCRIPT_DIR/patch-webview2-sdk.py" "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" >/dev/null ||
+            echo "warning: the WebView2 SDK was not patched; with REVIT_WEBVIEW=edge, Revit's web panes may stay empty" >&2
     fi
 fi
 timeout 30 "$WINESERVER_BIN" -w 2>/dev/null || true
@@ -269,7 +270,9 @@ CONFIG_FILE="$CONFIG_DIR/config"
 config_set() {
     mkdir -p "$CONFIG_DIR"
     [ -f "$CONFIG_FILE" ] || echo "# revit-linux configuration (written by deploy-revit.sh)" > "$CONFIG_FILE"
-    { grep -v "^$1=" "$CONFIG_FILE" || true; printf '%s="%s"\n' "$1" "$2"; } > "$CONFIG_FILE.tmp"
+    # \ " $ ` escaped: the launcher reads the value as written (read_config in tools/revit)
+    { grep -v "^$1=" "$CONFIG_FILE" || true
+      printf '%s="%s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"$`]/\\&/g')"; } > "$CONFIG_FILE.tmp"
     mv -f "$CONFIG_FILE.tmp" "$CONFIG_FILE"
 }
 step "Saving the launcher configuration"
@@ -277,7 +280,7 @@ config_set REVIT_PREFIX "$PREFIX"
 config_set REVIT_WINE "$WINE_BIN"
 config_set REVIT_RELEASE "$RELEASE"
 if ! grep -q '^WINENTSYNC=' "$CONFIG_FILE"; then
-    # expanded by the launcher when it reads the file: the environment still wins
+    # ${NAME:-DEFAULT}: the launcher keeps WINENTSYNC from the environment when it is set
     cat >> "$CONFIG_FILE" <<'EOF'
 # Revit's prefix initialises more reliably without Wine's ntsync path.
 WINENTSYNC="${WINENTSYNC:-0}"

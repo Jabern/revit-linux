@@ -23,6 +23,7 @@ Usage:
     patch-webview2-sdk-103.py <Microsoft.Web.WebView2.Core.dll> [--revert]
 """
 
+import os
 import shutil
 import sys
 
@@ -79,7 +80,8 @@ def main() -> int:
         return 0
 
     if body[:len(FAT_HEADER_PREFIX)] != FAT_HEADER_PREFIX:
-        print("error: unexpected method header, refusing to patch")
+        print("error: %s is not the WebView2 SDK this patch knows (unexpected method header); "
+              "left unchanged" % dll, file=sys.stderr)
         return 1
 
     try:
@@ -90,8 +92,10 @@ def main() -> int:
         print("backup already exists:", backup)
 
     data[off:off + len(TINY_RET)] = TINY_RET
-    with open(dll, "wb") as fh:
+    # written next to it and renamed: Revit never loads a half-written DLL
+    with open(dll + ".new", "wb") as fh:
         fh.write(data)
+    os.replace(dll + ".new", dll)
     print("patched: setter is now an empty tiny method (ret only)")
     return 0
 
