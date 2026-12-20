@@ -41,7 +41,7 @@ env:
   # pre-releases only get a bundle.
   PUBLISH: ${{ (github.event_name == 'release' && !github.event.release.prerelease) || inputs.release_tag != '' }}
   # The signing key's fingerprint: a repository variable, next to the private key
-  # in the FLATPAK_GPG_PRIVATE_KEY secret (README.md, "Publishing the Flatpak").
+  # in the FLATPAK_GPG_PRIVATE_KEY secret (docs/development.md, "Signing the Flatpak repository").
   GPG_KEY_ID: ${{ vars.FLATPAK_GPG_KEY_ID }}
 
 jobs:

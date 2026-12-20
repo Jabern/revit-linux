@@ -24,8 +24,8 @@ REF="app/$APP_ID/x86_64/master"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 KEY="$HERE/revit-on-linux.gpg"
 RUNTIME_REPO=https://dl.flathub.org/repo/flathub.flatpakrepo
-# The public half of the signing key: flatpak/revit-on-linux.gpg (see README.md,
-# "Publishing the Flatpak").
+# The public half of the signing key: flatpak/revit-on-linux.gpg (see docs/development.md,
+# "Signing the Flatpak repository").
 [ -s "$KEY" ] || { echo "error: $KEY is missing: add the repository's public signing key" >&2; exit 1; }
 
 sign=(--gpg-sign="$GPG_KEY_ID")

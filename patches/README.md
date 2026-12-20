@@ -14,9 +14,7 @@ The series has two parts:
   [`docs/patches.md`](https://github.com/Jabern/rhino-linux/blob/main/docs/patches.md).
   The numbers are Rhino's; the gaps are Rhino patches Revit doesn't take.
 - **40-54: Revit only.** Fixes found while running Revit 2027, rebased onto
-  12.0-rc1 and the shared patches. The field notes in
-  [`revit-2027-wine`](https://github.com/Jabern/revit-2027-wine/blob/main/docs/GUIDE.md)
-  have the evidence for each.
+  12.0-rc1 and the shared patches.
 
 | Patch | Fixes |
 |---|---|
