@@ -21,6 +21,7 @@ Usage:
 x64/, x86/, Content/ and 3rdParty/).
 """
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -233,7 +234,8 @@ class Installer:
             for info in z.infolist():
                 name = info.filename
                 if name == "Registry.dat":
-                    hive = os.path.join(hives, f"{len(os.listdir(hives))}.dat")
+                    # numbered so that they sort, and are applied, in package order
+                    hive = os.path.join(hives, f"{len(os.listdir(hives)):05d}.dat")
                     with z.open(info) as src, open(hive, "wb") as dst:
                         shutil.copyfileobj(src, dst)
                     continue
@@ -244,7 +246,13 @@ class Installer:
                 if not root:
                     continue
                 rel = [urllib.parse.unquote(p) for p in parts[2:]]
-                dest = os.path.join(self.drive_c, root, *rel)
+                # A part that decodes to a separator, "..", or an absolute path would
+                # write outside the prefix: a damaged or doctored package.
+                if any(not p or p in (".", "..") or "/" in p or "\\" in p or "\0" in p for p in rel):
+                    raise SystemExit(f"error: {os.path.basename(path)}: unsafe path in the package: {name}")
+                dest = os.path.normpath(os.path.join(self.drive_c, root, *rel))
+                if os.path.commonpath([dest, os.path.normpath(self.drive_c)]) != os.path.normpath(self.drive_c):
+                    raise SystemExit(f"error: {os.path.basename(path)}: path outside the prefix: {name}")
                 if os.path.exists(dest) and os.path.getsize(dest) == info.file_size:
                     continue
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -253,13 +261,20 @@ class Installer:
                 os.replace(dest + ".part", dest)
 
     def payload(self):
-        if self.done("payload"):
+        # The marker names the packages it covers: other content languages, the
+        # materials or newer media are installed on a later run. Each file that is
+        # already in place with its size is skipped, so a repeated run is quick.
+        pkgs = self.packages()
+        key = hashlib.sha256("\n".join(f"{os.path.relpath(p, self.media)} {os.path.getsize(p)}"
+                                       for p in pkgs).encode()).hexdigest()[:16]
+        step = "payload-" + key
+        if self.done(step):
             return
         import adix_registry_to_reg
         with tempfile.TemporaryDirectory() as tmp:
             hives = os.path.join(tmp, "hives")
             os.makedirs(hives)
-            for pkg in self.packages():
+            for pkg in pkgs:
                 self.log(f"Extracting {os.path.relpath(pkg, self.media)}")
                 self.extract_adix(pkg, hives)
             hive_files = sorted(os.path.join(hives, h) for h in os.listdir(hives))
@@ -269,7 +284,7 @@ class Installer:
                 with open(reg, "w", encoding="utf-8") as f:
                     f.write(adix_registry_to_reg.convert(hive_files))
                 self.run_wine("reg", "import", self.win_path(reg))
-        self.mark("payload")
+        self.mark(step)
 
     def write_ini(self, path, text, utf16=False):
         os.makedirs(os.path.dirname(path), exist_ok=True)
