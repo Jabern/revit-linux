@@ -8,6 +8,11 @@
 // error, and the invocation completes with no output and no error, so the
 // helper exits with code 0.  Only install it where skipping a helper's script is
 // known to be harmless.
+//
+// Nothing in this repository builds or installs it yet. It is delay-signed under
+// the real assembly's identity: build it with the public key taken from a copy of
+// the real assembly (sn -p System.Management.Automation.dll key.snk), which is
+// not included here.
 using System;
 using System.Collections;
 using System.Collections.Generic;
