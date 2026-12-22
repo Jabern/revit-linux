@@ -15,7 +15,7 @@ on:
       release_tag:
         description: 'Release tag (if publishing)'
         required: false
-        default: 'runtime-wine12.0-rc1'
+        default: 'v0.1.0-runtime'
   push:
     branches:
       - main
@@ -177,6 +177,11 @@ jobs:
           i686-w64-mingw32-strip --strip-unneeded lib/wine-revit-dxvk/x32/d3d9.dll
           echo "$DXVK_VERSION" > lib/wine-revit-dxvk/VERSION
           (cd lib/wine-revit-dxvk && sha256sum x64/d3d9.dll x32/d3d9.dll > SHA256SUMS && cat SHA256SUMS)
+          # the licences of what is in the archive (CEF's comes with WebView2-Linux)
+          mkdir -p share/licenses
+          cp "$GITHUB_WORKSPACE/wine-src/COPYING.LIB" share/licenses/Wine-COPYING.LIB
+          cp "$GITHUB_WORKSPACE/wine-src/LICENSE" share/licenses/Wine-LICENSE
+          cp "$RUNNER_TEMP/dxvk/LICENSE" share/licenses/DXVK-LICENSE
           # WebView2-Linux: Wine's own webview2loader.dll and a Linux Chromium (CEF) host in
           # lib/wine-webview2, which patches 07 and 52 let Wine embed in Revit's windows
           wv2="webview2-linux-$WEBVIEW2_LINUX_VERSION-x86_64"

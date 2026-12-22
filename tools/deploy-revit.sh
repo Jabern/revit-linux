@@ -331,7 +331,7 @@ if [ -f "$REVIT_DIR/Revit.exe" ]; then
         put "$REVIT_DIR/d3dcompiler_v2/d3dcompiler_47.dll" "$PREFIX/drive_c/windows/system32/d3dcompiler_47.dll"
     fi
     put "$SCRIPT_DIR/dxvk-revit.conf" "$REVIT_DIR/dxvk.conf"
-    # The bundled WebView2 runtime predates the SDK Revit ships; see docs/how-it-works.md.
+    # The bundled WebView2 runtime predates the SDK Revit ships; see docs/development.md.
     if [ -f "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" ]; then
         "$PYTHON" "$SCRIPT_DIR/patch-webview2-sdk.py" "$REVIT_DIR/Microsoft.Web.WebView2.Core.dll" >/dev/null ||
             echo "warning: the WebView2 SDK was not patched; with REVIT_WEBVIEW=edge, Revit's web panes may stay empty" >&2

@@ -30,6 +30,10 @@ flatpak run org.flatpak.Builder --user --install --install-deps-from=flathub \
   `tests/setup-test.sh`. Run by hand with **Publish archive** to attach the
   runtime to a pre-release tagged `vX-runtime`, then pin its URL and checksum in `install.sh`
   (`WINE_RELEASE_URL`, `WINE_RELEASE_SHA256`).
+- Release tags are `vX.Y.Z` for the app, the same version as in
+  `flatpak/io.github.jabern.RevitOnLinux.metainfo.xml`, and `vX.Y.Z-runtime`
+  for a runtime. No `-rc1` or `-beta`: the app compares the numbers. Publish
+  the runtime first, push its pin in `install.sh`, then publish the app.
 - `test-setup.yml` checks the scripts and runs `tests/verify.sh`.
 - `flatpak.yml` builds the Flatpak. On a release it publishes the signed
   repository to GitHub Pages and attaches `RevitOnLinux.flatpak`. A

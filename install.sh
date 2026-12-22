@@ -138,7 +138,7 @@ patchset_id() {
 
 # ------------------------------------------------------------------------------
 step "[Step 1/4] Checking requirements"
-for tool in curl python3 cabextract tar xz sha256sum; do
+for tool in curl python3 cabextract tar xz sha256sum flock; do
     command -v "$tool" >/dev/null || fail "'$tool' is required; install it with your package manager"
 done
 if ! { command -v vulkaninfo >/dev/null && vulkaninfo --summary >/dev/null 2>&1; } &&
@@ -155,7 +155,8 @@ fi
 if ! python3 -c 'import regipy, pefile' 2>/dev/null &&
    { [ ! -x "$VENV_DIR/bin/python" ] || ! "$VENV_DIR/bin/python" -c 'import regipy, pefile' 2>/dev/null; }; then
     echo "Creating Python environment for the installer tools"
-    python3 -m venv "$VENV_DIR"
+    python3 -m venv "$VENV_DIR" ||
+        fail "could not create a Python environment; install python3-venv (Debian, Ubuntu) or your distribution's venv and pip packages"
     "$VENV_DIR/bin/pip" install --quiet regipy pefile
 fi
 PYTHON=python3
@@ -261,8 +262,14 @@ swap_runtime() {
     rm -rf "$old"
 }
 
+# the release runtime is built on Ubuntu 24.04
+RUNTIME_GLIBC=2.38
 download_runtime() {
-    local tarball="$CACHE_DIR/${WINE_RELEASE_URL##*/}" new="$RUNTIME_DIR.new.$$"
+    local tarball="$CACHE_DIR/${WINE_RELEASE_URL##*/}" new="$RUNTIME_DIR.new.$$" glibc
+    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{ print $2 }')"
+    if [ -n "$glibc" ] && [ "$(printf '%s\n' "$RUNTIME_GLIBC" "$glibc" | sort -V | head -n 1)" != "$RUNTIME_GLIBC" ]; then
+        fail "the Wine runtime needs glibc $RUNTIME_GLIBC, this system has $glibc; use the Flatpak, or build Wine with --build-wine"
+    fi
     mkdir -p "$CACHE_DIR"
     if [ -f "$tarball" ] && ! echo "$WINE_RELEASE_SHA256  $tarball" | sha256sum -c --status; then
         rm -f "$tarball"
