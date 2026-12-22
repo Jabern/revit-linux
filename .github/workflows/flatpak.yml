@@ -37,8 +37,8 @@ concurrency:
 env:
   APP_ID: io.github.jabern.RevitOnLinux
   BUNDLE: RevitOnLinux.flatpak
-  # App releases go to the Flatpak repository on GitHub Pages; the Wine runtime's
-  # pre-releases only get a bundle.
+  # App releases go to the Flatpak repository on GitHub Pages; betas (pre-releases)
+  # only get an unsigned bundle.
   PUBLISH: ${{ (github.event_name == 'release' && !github.event.release.prerelease) || inputs.release_tag != '' }}
   # The signing key's fingerprint: a repository variable, next to the private key
   # in the FLATPAK_GPG_PRIVATE_KEY secret (docs/development.md, "Signing the Flatpak repository").
@@ -47,6 +47,9 @@ env:
 jobs:
   flatpak:
     name: Build Flatpak bundle
+    # The Wine runtime's releases (vX-runtime) hold no app: its update check takes
+    # any release with a bundle for one.
+    if: github.event_name != 'release' || !endsWith(github.event.release.tag_name, '-runtime')
     runs-on: ubuntu-24.04
 
     steps:

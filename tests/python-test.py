@@ -162,6 +162,25 @@ class App(unittest.TestCase):
             self.assertIn(pfx, kept)
         self.assertEqual(self.app.Window.safe_targets([self.home, "/etc"]), [])
 
+    def latest(self, releases):
+        import io
+        import json
+        from unittest import mock
+        with mock.patch.object(self.app.urllib.request, "urlopen",
+                               return_value=io.BytesIO(json.dumps(releases).encode())):
+            return self.app.latest_release()
+
+    def test_latest_release_counts_betas_and_skips_runtimes(self):
+        def item(tag, *names, **more):
+            return {"tag_name": tag, "assets": [{"name": n, "browser_download_url": f"{tag}/{n}"} for n in names], **more}
+        bundle = "RevitOnLinux.flatpak"
+        self.assertEqual(self.latest([item("v0.3.0-runtime", "wine-revit.tar.xz"),
+                                      item("v0.4.0", bundle, draft=True),
+                                      item("v0.1.10", bundle, prerelease=True),
+                                      item("v0.1.9", bundle)]), ("0.1.10", f"v0.1.10/{bundle}"))
+        self.assertIsNone(self.latest([item("v0.1.0-runtime", "wine-revit.tar.xz")]))
+        self.assertIsNone(self.latest([]))
+
     def test_revit_running_follows_the_launcher_lock(self):
         import fcntl
         pfx = os.path.join(self.home, "pfx")

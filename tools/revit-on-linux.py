@@ -34,7 +34,7 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "config")
 HOST_CONFIG_FILE = os.path.join(HOME, ".config/revit-linux/config")
 GUI_SETTINGS = os.path.join(CONFIG_DIR, "app.ini")
 DOWNLOAD_URL = "https://manage.autodesk.com/products"
-RELEASES_API = "https://api.github.com/repos/Jabern/revit-linux/releases/latest"
+RELEASES_API = "https://api.github.com/repos/Jabern/revit-linux/releases?per_page=30"
 APP_BUNDLE = "RevitOnLinux.flatpak"
 DISK_NEEDED_GB = 25
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -215,13 +215,16 @@ def version_tuple(version):
 
 
 def latest_release():
-    """(version, Flatpak bundle URL or None) of the latest app release on GitHub;
-    pre-releases (the Wine runtime builds) are not "latest". Blocks: call it in a thread."""
+    """(version, Flatpak bundle URL) of the newest app release on GitHub, betas (pre-releases)
+    included; None without one. The Wine runtime's own releases carry no Flatpak bundle.
+    Blocks: call it in a thread."""
     request = urllib.request.Request(RELEASES_API, headers={"Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(request, timeout=15) as response:
-        info = json.load(response)
-    bundle = next((a["browser_download_url"] for a in info.get("assets", []) if a.get("name") == APP_BUNDLE), None)
-    return info.get("tag_name", "").lstrip("v"), bundle
+        releases = json.load(response)
+    found = [(info.get("tag_name", "").lstrip("v"), asset["browser_download_url"])
+             for info in releases if not info.get("draft")
+             for asset in info.get("assets", []) if asset.get("name") == APP_BUNDLE]
+    return max(found, key=lambda release: version_tuple(release[0]), default=None)
 
 
 def runtime_outdated():

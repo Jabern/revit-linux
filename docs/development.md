@@ -28,11 +28,13 @@ flatpak run org.flatpak.Builder --user --install --install-deps-from=flathub \
   `d3d9.dll` with `patches/dxvk`, adds the pinned WebView2-Linux release
   (`WEBVIEW2_LINUX_VERSION`, `WEBVIEW2_LINUX_SHA256`) and runs
   `tests/setup-test.sh`. Run by hand with **Publish archive** to attach the
-  runtime to a pre-release, then pin its URL and checksum in `install.sh`
+  runtime to a pre-release tagged `vX-runtime`, then pin its URL and checksum in `install.sh`
   (`WINE_RELEASE_URL`, `WINE_RELEASE_SHA256`).
 - `test-setup.yml` checks the scripts and runs `tests/verify.sh`.
 - `flatpak.yml` builds the Flatpak. On a release it publishes the signed
-  repository to GitHub Pages and attaches `RevitOnLinux.flatpak`.
+  repository to GitHub Pages and attaches `RevitOnLinux.flatpak`. A
+  pre-release only gets an unsigned bundle, which needs no key. Runtime
+  releases (tags ending in `-runtime`) get none.
 
 ## Signing the Flatpak repository
 

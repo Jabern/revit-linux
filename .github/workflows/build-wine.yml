@@ -22,8 +22,6 @@ on:
     paths:
       - 'patches/**'
       - '.github/workflows/build-wine.yml'
-  release:
-    types: [published]
 
 permissions:
   contents: write
@@ -225,16 +223,15 @@ jobs:
           retention-days: 7
 
       - name: Publish to GitHub Releases
-        if: github.event_name == 'release' || inputs.create_release == true
+        if: inputs.create_release == true
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          tag_name: ${{ inputs.release_tag }}
           files: |
             ${{ env.TARBALL }}
             ${{ env.TARBALL }}.sha256
           draft: false
-          # A runtime built on its own is a pre-release: never the "latest" release,
-          # which the app's update check reads for its Flatpak bundle.
-          prerelease: ${{ github.event_name != 'release' }}
+          # A runtime is never the "latest" release: that is for the app.
+          prerelease: true
           # never replace a runtime already published (install.sh pins its checksum)
           overwrite_files: false
