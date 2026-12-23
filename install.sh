@@ -32,8 +32,8 @@ WINE_VERSION=wine-12.0-rc1
 # The Wine runtime this version of the installer comes with, built from patches/
 # by .github/workflows/build-wine.yml and published as a release asset. With no
 # release URL the runtime is built from source.
-WINE_RELEASE_URL=""
-WINE_RELEASE_SHA256=""
+WINE_RELEASE_URL="https://github.com/Jabern/revit-linux/releases/download/v0.1.0-runtime/wine-revit-12.0-rc1-x86_64.tar.xz"
+WINE_RELEASE_SHA256="6e27480ffad266e7a740d3e4efffab4e38ed2e3b62181ecc203c809144369e00"
 
 PREFIX=""
 MEDIA=""

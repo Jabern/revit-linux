@@ -12,13 +12,32 @@ Autodesk.
 - Revit 2027 installation files from your Autodesk account, extracted (the
   folder with `Setup.exe`, `x64/` and `Content/`). You sign in with your
   Autodesk account the first time Revit starts.
-- A 64-bit PC with a Vulkan graphics driver (NVIDIA, AMD or Intel).
+- A 64-bit PC with a Vulkan graphics driver. Tested with an NVIDIA card only.
 - About 25 GB of free space.
-- X11 or XWayland. Tested on KDE Plasma (Wayland).
+- X11 or XWayland. Tested on KDE Plasma and Mutter (Wayland).
+- For the script, glibc 2.38 or newer: Ubuntu 24.04, Debian 13, Fedora 39. On
+  older systems, use the Flatpak.
 
 ## Install
 
-There is no release yet. Until there is, install from a terminal:
+The current release is a beta. It supports Revit 2027 only and doesn't update
+itself.
+
+### Flatpak
+
+Download `RevitOnLinux.flatpak` from the
+[releases page](https://github.com/Jabern/revit-linux/releases), then:
+
+```bash
+flatpak install --user ~/Downloads/RevitOnLinux.flatpak
+flatpak run io.github.jabern.RevitOnLinux
+```
+
+The app asks for the extracted Revit folder, downloads the patched Wine and
+installs Revit. The bundle isn't signed yet. The app can read and write all
+your files, so that Revit can open projects from any folder.
+
+### Script
 
 ```bash
 git clone https://github.com/Jabern/revit-linux.git
@@ -27,10 +46,8 @@ cd revit-linux
 ```
 
 `--media` is the extracted folder, not the downloaded `.exe`. The script
-builds the patched Wine (no pre-built runtime is published yet, so this takes a
-while; see [docs/development.md](docs/development.md) for the build
-dependencies), creates a Wine prefix in `~/.wine-revit`, installs Revit into
-it, and adds a `revit-2027` command, a menu entry and `.rvt` file
+downloads the patched Wine, creates a Wine prefix in `~/.wine-revit`, installs
+Revit into it, and adds a `revit-2027` command, a menu entry and `.rvt` file
 associations.
 
 Options:
@@ -39,11 +56,11 @@ Options:
 - `--content ENUI`: another content pack (the default is `ENUM`, English metric).
 - `--no-materials`: skip the 2.9 GB material library.
 
-It also needs `curl`, `python3`, `cabextract`, `tar` and `xz`.
+It also needs `curl`, `python3` with venv and pip (`python3-venv` on Debian and
+Ubuntu), `cabextract`, `tar` and `xz`.
 
-There is also a setup app (`python3 tools/revit-on-linux.py`, needs GTK 4 and
-libadwaita 1.5) and a Flatpak of it. Both are new and have not been tested with
-a full Revit install yet.
+A full Revit install with this version hasn't been tested yet, from the Flatpak
+or the script. A Revit that was already installed runs with both.
 
 ## Usage
 
@@ -56,7 +73,12 @@ revit-2027 --logs          # show the latest journal
 revit-2027 --winecfg       # Wine configuration for the prefix
 ```
 
-Settings are in `~/.config/revit-linux/config`. `REVIT_PREFIX`, `REVIT_WINE`
+With the Flatpak, use the app and its menu entries, or put
+`flatpak run --command=revit-2027 io.github.jabern.RevitOnLinux` in place of
+`revit-2027`.
+
+Settings are in `~/.config/revit-linux/config` (Flatpak:
+`~/.var/app/io.github.jabern.RevitOnLinux/config/revit-linux/config`). `REVIT_PREFIX`, `REVIT_WINE`
 and `REVIT_WEBVIEW` in the environment override them.
 
 Revit's web panes (Home, Project Browser, Dynamo, Account Details, sign-in) use
@@ -64,8 +86,8 @@ Revit's web panes (Home, Project Browser, Dynamo, Account Details, sign-in) use
 includes. `REVIT_WEBVIEW=edge` uses the Edge WebView2 runtime that Revit installs
 instead; a runtime without WebView2-Linux always uses Edge.
 
-To update, `git pull` and run `./install.sh` again. Your prefix, Revit and
-sign-in are kept.
+To update, use "Check for updates" in the app, or `git pull` and run
+`./install.sh` again. Your prefix, Revit and sign-in are kept.
 
 ## Known issues
 
