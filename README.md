@@ -91,7 +91,7 @@ To update, use "Check for updates" in the app, or `git pull` and run
 
 ## Known issues
 
-- Revit keeps running after you exit it. `revit-2027 --stop` ends it. When
+- Revit can keep running after you exit it. `revit-2027 --stop` ends it. When
   you start Revit again, the launcher offers to end the old one if it can see
   that it has no window; that needs `xprop` (in the `xorg-xprop` or
   `x11-utils` package) and `zenity` or `kdialog` for the question. Without
