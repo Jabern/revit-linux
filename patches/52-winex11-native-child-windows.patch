@@ -1,85 +1,15 @@
-diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
---- a/dlls/winex11.drv/window.c
-+++ b/dlls/winex11.drv/window.c
-@@ -2611,9 +2611,19 @@
-     if (!get_screen_rects( data->hwnd, dpi, &window, NULL, NULL )) return;
- 
-     clip = window;
--    for (parent = NtUserGetAncestor( data->hwnd, GA_PARENT ); parent && parent != desktop;
-+    /* hidden without a SWP_HIDEWINDOW (its parent was hidden already): the X window
-+     * stays mapped, so clip all of it away */
-+    if (!(NtUserGetWindowLongW( data->hwnd, GWL_STYLE ) & WS_VISIBLE)) SetRectEmpty( &clip );
-+    else for (parent = NtUserGetAncestor( data->hwnd, GA_PARENT ); parent && parent != desktop;
-          parent = NtUserGetAncestor( parent, GA_PARENT ))
-     {
-+        /* a child of a hidden window is hidden too, but its X window, placed in the
-+         * nearest ancestor with an X window, stays mapped; clip all of it away */
-+        if (!(NtUserGetWindowLongW( parent, GWL_STYLE ) & WS_VISIBLE))
-+        {
-+            clip.left = clip.top = clip.right = clip.bottom = 0;
-+            break;
-+        }
-         if (!get_screen_rects( parent, dpi, NULL, &client, NULL )) return;
-         if (!intersect_rect( &clip, &clip, &client )) break;
-     }
-@@ -2621,6 +2631,7 @@
-     if (EqualRect( &clip, &window ))
-     {
-         XShapeCombineMask( data->display, data->whole_window, ShapeClip, 0, 0, None, ShapeSet );
-+        XShapeCombineMask( data->display, data->whole_window, ShapeInput, 0, 0, None, ShapeSet );
-         return;
-     }
-     if (IsRectEmpty( &clip )) memset( &rect, 0, sizeof(rect) );
-@@ -2634,6 +2645,9 @@
-     TRACE( "win %p/%lx clip %s in window %s\n", data->hwnd, data->whole_window,
-            wine_dbgstr_rect( &clip ), wine_dbgstr_rect( &window ));
-     XShapeCombineRectangles( data->display, data->whole_window, ShapeClip, 0, 0, &rect, 1, ShapeSet, YXBanded );
-+    /* the clip shape only hides; the input shape keeps the clicks of a hidden or clipped
-+     * part, and those of the X windows below it, for the windows under it */
-+    XShapeCombineRectangles( data->display, data->whole_window, ShapeInput, 0, 0, &rect, 1, ShapeSet, YXBanded );
- #endif
- }
- 
-@@ -2879,6 +2893,15 @@
-     BOOL flush = FALSE;
- 
-     if (hwnd == NtUserGetDesktopWindow()) return;
-+    /* WS_VISIBLE changes without a window position change when the parent is hidden:
-+     * X child windows of this window, and its own when it is a child, follow it */
-+    if (offset == GWL_STYLE && (changed & WS_VISIBLE))
-+    {
-+        HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
-+        sync_x11_child_positions( hwnd );
-+        if (parent && parent != NtUserGetDesktopWindow() && X11DRV_get_whole_window( hwnd ))
-+            NtUserPostMessage( hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
-+    }
-     if (!(data = get_win_data( hwnd ))) return;
-     if (!data->whole_window) goto done;
- 
-@@ -3581,7 +3604,13 @@
- 
-     if ((is_managed = is_window_managed( hwnd, swp_flags, fullscreen ))) make_owner_managed( hwnd );
- 
--    if (!(data = get_win_data( hwnd ))) return;
-+    if (!(data = get_win_data( hwnd )))
-+    {
-+        /* a window without X data, like a container, shown or hidden: X child windows
-+         * below it are shown and hidden with it */
-+        if (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) sync_x11_child_positions( hwnd );
-+        return;
-+    }
-     /* a window that is being hidden doesn't need the window manager */
-     if (is_managed && !(swp_flags & SWP_HIDEWINDOW)) window_set_managed( data, TRUE );
-     /* The managed state of a window that was never mapped was decided from its creation styles.
-@@ -3602,6 +3631,8 @@
-                     new_rects->client.bottom - new_rects->client.top != old_rects.client.bottom - old_rects.client.top ||
-                     (parent && parent != NtUserGetDesktopWindow() &&
-                      (new_rects->client.left != old_rects.client.left || new_rects->client.top != old_rects.client.top));
-+    /* X child windows below are shown and hidden with this window */
-+    if (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) sync_children = TRUE;
-     if (!(new_style & WS_MINIMIZE) || is_virtual_desktop()) data->rects = *new_rects;
-     data->is_fullscreen = fullscreen;
-     data->is_resizable = !!(swp_flags & WINE_SWP_RESIZABLE);
+From: Jabern <Jabern@users.noreply.github.com>
+Subject: [PATCH 2/2] winex11: Native child windows for embedded browser engines
+
+Child windows with the __wine_x11_native_child property get an X window of
+their own for a native application to draw into. Its X window follows the
+Win32 visibility of the window and its parents, including hiding by a parent
+only, and is cut away for input where it is hidden or clipped. The Win32
+focus stays with the window when X focus moves into the embedded browser.
+
+X windows of child windows are placed and clipped in pixels of the screen, not of
+the window's DPI, which differ for a program that is not DPI aware.
+---
 diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
 --- a/dlls/winex11.drv/bitblt.c
 +++ b/dlls/winex11.drv/bitblt.c
@@ -118,3 +48,114 @@ diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
      if (event->mode != NotifyWhileGrabbed && event->detail != NotifyVirtual && event->detail != NotifyNonlinearVirtual)
          x11drv_xinput2_disable( event->display, DefaultRootWindow( event->display ) );
  
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2560,8 +2560,8 @@
+             /* the X window covers the visible rect, not the window rect */
+             RECT rect;
+ 
+-            if (!get_screen_rects( parent, NtUserGetDpiForWindow( parent ), NULL, NULL, &rect ))
+-                NtUserGetWindowRect( parent, &rect, NtUserGetDpiForWindow( parent ));
++            if (!get_screen_rects( parent, NtUserGetWinMonitorDpi( parent, MDT_RAW_DPI ), NULL, NULL, &rect ))
++                NtUserGetWindowRect( parent, &rect, NtUserGetWinMonitorDpi( parent, MDT_RAW_DPI ));
+             *origin = virtual_screen_to_root( rect.left, rect.top );
+             return window;
+         }
+@@ -2578,7 +2578,7 @@
+     POINT origin, pos;
+ 
+     get_x11_parent_window( hwnd, &origin );
+-    NtUserGetWindowRect( hwnd, &rect, NtUserGetDpiForWindow( hwnd ));
++    NtUserGetWindowRect( hwnd, &rect, NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI ));
+     pos = virtual_screen_to_root( rect.left, rect.top );
+     pos.x -= origin.x;
+     pos.y -= origin.y;
+@@ -2622,7 +2622,7 @@
+ static void sync_x11_child_clip( struct x11drv_win_data *data )
+ {
+ #ifdef HAVE_LIBXSHAPE
+-    UINT dpi = NtUserGetDpiForWindow( data->hwnd );
++    UINT dpi = NtUserGetWinMonitorDpi( data->hwnd, MDT_RAW_DPI );
+     HWND parent, desktop = NtUserGetDesktopWindow();
+     RECT window, clip, client;
+     XRectangle rect;
+@@ -2631,9 +2631,19 @@
+     if (!get_screen_rects( data->hwnd, dpi, &window, NULL, NULL )) return;
+ 
+     clip = window;
+-    for (parent = NtUserGetAncestor( data->hwnd, GA_PARENT ); parent && parent != desktop;
++    /* hidden without a SWP_HIDEWINDOW (its parent was hidden already): the X window
++     * stays mapped, so clip all of it away */
++    if (!(NtUserGetWindowLongW( data->hwnd, GWL_STYLE ) & WS_VISIBLE)) SetRectEmpty( &clip );
++    else for (parent = NtUserGetAncestor( data->hwnd, GA_PARENT ); parent && parent != desktop;
+          parent = NtUserGetAncestor( parent, GA_PARENT ))
+     {
++        /* a child of a hidden window is hidden too, but its X window, placed in the
++         * nearest ancestor with an X window, stays mapped; clip all of it away */
++        if (!(NtUserGetWindowLongW( parent, GWL_STYLE ) & WS_VISIBLE))
++        {
++            clip.left = clip.top = clip.right = clip.bottom = 0;
++            break;
++        }
+         if (!get_screen_rects( parent, dpi, NULL, &client, NULL )) return;
+         if (!intersect_rect( &clip, &clip, &client )) break;
+     }
+@@ -2641,6 +2651,7 @@
+     if (EqualRect( &clip, &window ))
+     {
+         XShapeCombineMask( data->display, data->whole_window, ShapeClip, 0, 0, None, ShapeSet );
++        XShapeCombineMask( data->display, data->whole_window, ShapeInput, 0, 0, None, ShapeSet );
+         return;
+     }
+     if (IsRectEmpty( &clip )) memset( &rect, 0, sizeof(rect) );
+@@ -2654,6 +2665,9 @@
+     TRACE( "win %p/%lx clip %s in window %s\n", data->hwnd, data->whole_window,
+            wine_dbgstr_rect( &clip ), wine_dbgstr_rect( &window ));
+     XShapeCombineRectangles( data->display, data->whole_window, ShapeClip, 0, 0, &rect, 1, ShapeSet, YXBanded );
++    /* the clip shape only hides; the input shape keeps the clicks of a hidden or clipped
++     * part, and those of the X windows below it, for the windows under it */
++    XShapeCombineRectangles( data->display, data->whole_window, ShapeInput, 0, 0, &rect, 1, ShapeSet, YXBanded );
+ #endif
+ }
+ 
+@@ -2976,6 +2990,15 @@
+     BOOL flush = FALSE;
+ 
+     if (hwnd == NtUserGetDesktopWindow()) return;
++    /* WS_VISIBLE changes without a window position change when the parent is hidden:
++     * X child windows of this window, and its own when it is a child, follow it */
++    if (offset == GWL_STYLE && (changed & WS_VISIBLE))
++    {
++        HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
++        sync_x11_child_positions( hwnd );
++        if (parent && parent != NtUserGetDesktopWindow() && X11DRV_get_whole_window( hwnd ))
++            NtUserPostMessage( hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
++    }
+     if (!(data = get_win_data( hwnd ))) return;
+     if (!data->whole_window) goto done;
+ 
+@@ -3684,7 +3707,13 @@
+ 
+     if ((is_managed = is_window_managed( hwnd, swp_flags, fullscreen ))) make_owner_managed( hwnd );
+ 
+-    if (!(data = get_win_data( hwnd ))) return;
++    if (!(data = get_win_data( hwnd )))
++    {
++        /* a window without X data, like a container, shown or hidden: X child windows
++         * below it are shown and hidden with it */
++        if (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) sync_x11_child_positions( hwnd );
++        return;
++    }
+     /* a window that is being hidden doesn't need the window manager */
+     if (is_managed && !(swp_flags & SWP_HIDEWINDOW)) window_set_managed( data, TRUE );
+     /* The managed state of a window that was never mapped was decided from its creation styles.
+@@ -3708,6 +3737,8 @@
+     /* or when it is minimized or restored: data->rects keeps the place it had before, so the
+      * rects above are the same once it is restored, but the windows below were clipped away */
+     if (swp_flags & SWP_STATECHANGED) sync_children = TRUE;
++    /* X child windows below are shown and hidden with this window */
++    if (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) sync_children = TRUE;
+     if (!(new_style & WS_MINIMIZE) || is_virtual_desktop()) data->rects = *new_rects;
+     data->is_fullscreen = fullscreen;
+     data->is_resizable = !!(swp_flags & WINE_SWP_RESIZABLE);

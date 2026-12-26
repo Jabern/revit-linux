@@ -7,7 +7,7 @@ Patches for Wine 12.0-rc1, applied in filename order with `patch -p1 -N`.
   [`docs/patches.md`](https://github.com/Jabern/rhino-linux/blob/main/docs/patches.md)
   describes them in detail. Gaps in the numbering are Rhino patches Revit
   doesn't use: 09, 11, 19, 20, 22 and 32.
-- **40-54** are for Revit.
+- **40-57** are for Revit. 55, 56 and 57 are Rhino's 44, 41 and 46.
 
 | Patch | Fixes |
 |---|---|
@@ -16,7 +16,7 @@ Patches for Wine 12.0-rc1, applied in filename order with `patch -p1 -N`.
 | `04-msvcp-throw-cpp-error` | `_Throw_Cpp_error` instead of a stub. |
 | `05-wbemprox-iwbemservices-marshal` | `IWbemServices` across apartments. |
 | `06-ncrypt-ecdsa-p256` | Signature length of ECDSA P-256 keys (Revit's DataIntegrity check; upstream imports the keys). |
-| `07-x11-child-window-composition` | Child, layered and other-process child windows composed into their top-level window (WPF panes, the DXVK viewport, WebView2 surfaces, the Accelerated Graphics bar). A child's X window follows it to a new parent when it is docked or floated. |
+| `07-x11-child-window-composition` | Child, layered and other-process child windows composed into their top-level window (WPF panes, the DXVK viewport, WebView2 surfaces, the Accelerated Graphics bar). A child's X window follows it to a new parent when it is docked or floated, and is placed again after a restore. |
 | `08-gdiplus-flatten-s-curve-beziers` | S-shaped Bezier curves flattened correctly. |
 | `10-x11-follow-wm-frame` | Title bar height and placement from the window manager's frame. |
 | `12-x11-pointer-warps-while-dragging` | Pointer warps that Xwayland refuses while dragging are made up for, so orbiting with the ViewCube doesn't jump. `WINE_DISABLE_CLIP_CURSOR` turns cursor clipping off. |
@@ -49,9 +49,12 @@ Patches for Wine 12.0-rc1, applied in filename order with `patch -p1 -N`.
 | `49-wintrust-blob-signatures-rfc3161-time` | `WinVerifyTrust` on in-memory signatures and RFC 3161 timestamps, so Autodesk packages signed with since-expired certificates verify. |
 | `50-kernelbase-regloadappkey-regf-hives` | `RegLoadAppKey` on the registry hive files inside Autodesk's packages, also while another process has them open. |
 | `51-msxml3-xmllite-utf8-chunk-boundary` | A UTF-8 character split across two reads of an XML file is kept whole (non-English names in package indexes). |
-| `52-winex11-native-child-windows` | X windows of hidden child windows are hidden too, for drawing and input; the top-level window keeps focus when X focus moves into an embedded window. Without it, Revit's hidden Home page took every click once a model was open. Needed by WebView2-Linux. |
+| `52-winex11-native-child-windows` | X windows of hidden child windows are hidden too, for drawing and input; the top-level window keeps focus when X focus moves into an embedded window. Child X windows are placed in screen pixels, which differ from a window's own above 100 %. Without it, Revit's hidden Home page took every click once a model was open. Needed by WebView2-Linux. |
 | `53-ntdll-loader-lock-thread-exit` | A thread exiting while another runs thread-detach notifications gives up waiting for the loader lock after 1 s and exits without its detach notifications, instead of waiting forever. More lookups of loaded modules skip the lock, as on Windows. Fixes Revit staying in memory after closing with a model open. |
 | `54-win32u-gpu-memory-size-dword` | The 32-bit GPU memory size in the registry is capped at 4 GiB - 1 instead of wrapping to 0 on 8 GiB cards, so WPF uses hardware rendering. |
+| `55-server-terminate-process-in-job` | `wineboot -k` (`revit-2027 --stop`) doesn't crash the wineserver, which left processes hanging and lost unsaved registry changes. |
+| `56-winex11-other-processes-frames-after-restore` | Pages of the Edge WebView2 runtime (`REVIT_WEBVIEW=edge`) don't stay black after their window is minimized and restored. |
+| `57-dwrite-natural-text` | WPF text without merged letters, and no crash when a window mixes aliased and antialiased text. |
 
 
 ## Applying
