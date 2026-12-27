@@ -109,8 +109,8 @@ with your distribution, desktop and graphics card.
 Stock Wine shows blank panes, misplaces windows or hangs with Revit.
 [`patches/`](patches) holds 44 patches for Wine 12.0-rc1;
 [patches/README.md](patches/README.md) describes each one. Patches 02-33 are
-shared with [Rhino on Linux](https://github.com/Jabern/rhino-linux), 40-57 are
-for Revit. DXVK's `d3d9.dll` is also rebuilt with one fix
+shared with [Rhino on Linux](https://github.com/Jabern/rhino-linux), and 52-57 are
+also from there; 40-51 are for Revit. DXVK's `d3d9.dll` is also rebuilt with one fix
 ([`patches/dxvk`](patches/dxvk)).
 
 Building, CI and publishing are described in
