@@ -98,7 +98,8 @@ To update, use "Check for updates" in the app, or `git pull` and run
   them, or in the Flatpak, which has no `xprop`, a running Revit always counts
   as open: use `revit-2027 --stop` or "Revit is stuck" in the setup app.
 - The Project Browser sometimes stays white until you move the mouse over it.
-- With Edge, the WebView2 runtime is version 103, the one Revit ships.
+- With Edge, the WebView2 runtime is version 103, the one Revit ships, and Home
+  stayed black in our test at 150 %.
 - Dragging in the 3D view shows a single preview frame.
 
 If something else breaks, [open an issue](https://github.com/Jabern/revit-linux/issues)
