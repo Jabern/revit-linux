@@ -33,8 +33,8 @@ jobs:
     env:
       # WebView2-Linux, the default browser of Revit's web panes (REVIT_WEBVIEW in
       # tools/revit): its release add-on, pinned by checksum
-      WEBVIEW2_LINUX_VERSION: v0.3
-      WEBVIEW2_LINUX_SHA256: 1b95d913a38e266aac7a44036ae5a89f8a60175a1537ec7af2e812caa37060fd
+      WEBVIEW2_LINUX_VERSION: v0.4
+      WEBVIEW2_LINUX_SHA256: 042358a9e1c88dc6fb6ac4b3f13aa832a0e56c7affcbc54956ecb29c27bd9956
       # DXVK whose d3d9 is rebuilt with patches/dxvk (tools/deploy-revit.sh installs it)
       DXVK_VERSION: 3.2.1
 
